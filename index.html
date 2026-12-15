@@ -62,7 +62,7 @@ $('#go').onclick=async()=>{const id=$('#id').value.trim();if(!id)return $('#err'
  else{if(!ex){await audit('return-no-record',id);return result('REVIEW','No original record found','A missing record is not proof of counterfeiting. Send for specialist review.')}
   run({mode,id,steps:['material','label'],ref:ex})}}}
 // ---------- camera + quality ----------
-let stream,loopOn=false,lensCount=0;
+let stream,loopOn=false,lensCount=0,camList=null;
 function stopCam(){loopOn=false;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null}
 function quality(v,cv_){ // returns metrics on centre ROI of live frame
  const w=v.videoWidth,h=v.videoHeight,s=Math.min(w,h)*.55,c=document.createElement('canvas');c.width=c.height=256;
@@ -77,18 +77,25 @@ async function capture(label,hint,needSharp=true,ref=null,wide=false){
  return new Promise(async res=>{
  app.innerHTML=`<div id="cam"><video id="v" playsinline muted autoplay></video><div id="box" style="${wide?'display:none':''}"></div><svg id="pl" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none" preserveAspectRatio="none"></svg><div id="arr" style="position:absolute;top:8px;left:0;right:0;text-align:center;font-size:64px;color:#fff;text-shadow:0 0 8px #000"></div>${ref?`<img src="${ref.img}" style="position:absolute;top:8px;right:8px;width:26%;border:2px solid #fff;border-radius:8px">`:''}<div id="msg">Starting camera…</div></div>
  <button class="btn" onclick="window.forceCap=true">Capture now (test)</button><button class="btn g" onclick="window.nextLens=true">Switch lens</button><button class="btn g" onclick="home()">Cancel</button><p class="note">${hint}</p>`;
- const v=$('#v'),camInfo={};let opening=false;
- const openCam=async()=>{if(stream)stream.getTracks().forEach(t=>t.stop());let devs=[];try{devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind=='videoinput'&&!/front|user/i.test(d.label))}catch(e){}
-  lensCount=devs.length;const c={video:{width:{ideal:3840},height:{ideal:2160}},audio:false},li=window.lensIdx||0;if(li&&devs[li-1])c.video.deviceId={exact:devs[li-1].deviceId};else c.video.facingMode='environment';
-  stream=await navigator.mediaDevices.getUserMedia(c);v.srcObject=stream;await v.play();const tr=stream.getVideoTracks()[0],cp=tr.getCapabilities?tr.getCapabilities():{};
+ window.lensIdx=0;const v=$('#v'),camInfo={};let opening=false,badSince=0;
+ const openCam=async()=>{if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;
+  const li=window.lensIdx||0,base={width:{ideal:3840},height:{ideal:2160}};
+  const get=async vc=>navigator.mediaDevices.getUserMedia({video:vc,audio:false});
+  if(li&&camList&&camList[li-1]){try{stream=await get({...base,deviceId:{exact:camList[li-1].deviceId}})}catch(e){window.lensIdx=0;stream=null}}
+  if(!stream)stream=await get({...base,facingMode:'environment'});
+  if(!camList){ // list lenses WHILE a camera is active, otherwise Chrome hides the labels
+   try{const all=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind=='videoinput'),back=all.filter(d=>/back|rear|environment/i.test(d.label));camList=back.length?back:all.filter(d=>!/front|user/i.test(d.label))}catch(e){camList=[]}lensCount=camList.length}
+  v.srcObject=stream;await v.play();const tr=stream.getVideoTracks()[0],cp=tr.getCapabilities?tr.getCapabilities():{};
   if(wide&&cp.zoom&&cp.zoom.min<1.0001){try{await tr.applyConstraints({advanced:[{zoom:cp.zoom.min}]})}catch(e){}}
-  camInfo.label=tr.label;camInfo.w=v.videoWidth;camInfo.h=v.videoHeight;camInfo.zoom=(tr.getSettings&&tr.getSettings().zoom)||null};
+  camInfo.label=tr.label;camInfo.w=v.videoWidth;camInfo.h=v.videoHeight;camInfo.zoom=(tr.getSettings&&tr.getSettings().zoom)||null;badSince=0};
  try{await openCam()}catch(e){$('#msg').textContent='Camera unavailable: '+e.name;return}
  loopOn=true;
  let prev=null,cd=0,loc=null,kk=0,rf=null;if(ref){const c0=await loadC(ref.img),sm=document.createElement('canvas');sm.width=sm.height=384;sm.getContext('2d').drawImage(c0,0,0,384,384);rf={f:features(sm),n:384}}
  const tick=()=>{if(!loopOn)return;
   if(window.nextLens&&!opening){window.nextLens=false;opening=true;window.lensIdx=((window.lensIdx||0)+1)%(lensCount+1);openCam().catch(()=>{}).then(()=>{opening=false;prev=null;cd=0;loc=null});setTimeout(tick,200);return}
   if(opening){setTimeout(tick,200);return}
+  if((window.lensIdx||0)>0){const tk=stream&&stream.getVideoTracks()[0],dead=!tk||tk.readyState!=='live'||tk.muted||v.readyState<2||!v.videoWidth;badSince=dead?(badSince||Date.now()):0;
+   if(badSince&&Date.now()-badSince>1500){window.lensIdx=0;opening=true;$('#msg').textContent='This lens gave no image — back to the main lens';openCam().catch(()=>{}).then(()=>{opening=false;prev=null;cd=0;loc=null});setTimeout(tick,300);return}}
   const q=quality(v),msg=$('#msg'),box=$('#box');
   let motion=1e9;if(prev){let d=0;for(let i=0;i<1024;i++)d+=Math.abs(q.arr[i]-prev[i]);motion=d/1024}prev=q.arr;
   let t='',ok=false;
@@ -110,7 +117,7 @@ async function capture(label,hint,needSharp=true,ref=null,wide=false){
     dev=' · overlap '+Math.round(ov*100)+'% · rot '+Math.round(Math.abs(loc.ang))+'° · scale '+(loc.sc>=1?'+':'')+Math.round((loc.sc-1)*100)+'%'}
    else{pl.innerHTML='';box.style.borderColor='#c0392b';ok=false;t='Reference area not visible — see photo'}}
   $('#arr').textContent=gl;
-  if(!ok)cd=0;box.className=ok?'ok':'';msg.innerHTML=t+' · '+label+'<br><small style="font-weight:400;font-size:13px">'+(dev?dev.slice(3)+' · ':'')+'lens '+(window.lensIdx||0)+'/'+lensCount+' · sharp '+Math.round(q.sharp)+' · light '+Math.round(q.bright)+' · motion '+(motion>1e8?'-':motion.toFixed(1))+'</small>';
+  if(!ok)cd=0;box.className=ok?'ok':'';msg.innerHTML=t+' · '+label+'<br><small style="font-weight:400;font-size:13px">'+(dev?dev.slice(3)+' · ':'')+'lens '+(window.lensIdx||0)+'/'+lensCount+(camInfo.label?' ('+camInfo.label.replace(/,? ?facing back/i,'').slice(0,22)+')':'')+' · sharp '+Math.round(q.sharp)+' · light '+Math.round(q.bright)+' · motion '+(motion>1e8?'-':motion.toFixed(1))+'</small>';
   if((ok&&Date.now()-cd>=CFG.holdMs)||window.forceCap){window.forceCap=false;loopOn=false;beep();const w=v.videoWidth,h=v.videoHeight,s=Math.min(w,h)*.55,o=Math.min(CFG.roi,s);
    const full=document.createElement('canvas');full.width=w;full.height=h;full.getContext('2d').drawImage(v,0,0);
    const roi=document.createElement('canvas');roi.width=roi.height=o;roi.getContext('2d').drawImage(v,(w-s)/2,(h-s)/2,s,s,0,0,o,o);
