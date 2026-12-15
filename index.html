@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#123524">
+<link rel="manifest" href="manifest.json">
+<title>MATERIAL ID</title>
+<style>
+:root{--g:#123524;--g2:#1c4d36;--o:#f4f1ea;--k:#5b5f5c;--ok:#2e9e5b;--am:#e0a21a;--rd:#c0392b}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:var(--o);color:var(--g);padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+header{background:var(--g);color:var(--o);padding:16px 20px;letter-spacing:.2em;font-weight:700}
+header small{display:block;letter-spacing:.05em;font-weight:400;opacity:.7;font-size:12px}
+main{padding:20px;max-width:640px;margin:auto}
+button,input{font:inherit}
+.big{display:block;width:100%;min-height:96px;margin:14px 0;border:0;border-radius:14px;background:var(--g);color:var(--o);font-size:22px;font-weight:700;text-align:left;padding:0 22px}
+.big small{display:block;font-weight:400;font-size:14px;opacity:.8}
+.alt{background:var(--o);color:var(--g);border:2px solid var(--g)}
+input{width:100%;padding:16px;font-size:20px;border:2px solid var(--g);border-radius:12px;background:#fff;margin:8px 0}
+.btn{min-height:56px;padding:0 24px;border:0;border-radius:12px;background:var(--g);color:var(--o);font-size:18px;font-weight:700;margin:6px 6px 6px 0}
+.btn.g{background:#fff;color:var(--g);border:2px solid var(--g)}
+#cam{position:relative;background:#000;border-radius:14px;overflow:hidden}
+video{width:100%;display:block}
+#box{position:absolute;left:50%;top:50%;width:55%;aspect-ratio:1;transform:translate(-50%,-50%);border:4px solid #fff;border-radius:12px;transition:.15s}
+#box.ok{border-color:var(--ok);box-shadow:0 0 0 4000px rgba(46,158,91,.15)}
+#msg{position:absolute;bottom:0;left:0;right:0;padding:14px;background:rgba(18,53,36,.88);color:#fff;font-size:20px;font-weight:600;text-align:center}
+.res{border-radius:16px;padding:28px;color:#fff;text-align:center;margin:14px 0}
+.res h1{margin:0;font-size:34px}.res p{font-size:18px}
+.PASS{background:var(--ok)}.RECAPTURE{background:var(--am)}.REVIEW{background:var(--rd)}.DONE{background:var(--g)}
+.note{font-size:13px;color:var(--k)}
+#load{font-size:13px;color:var(--k)}
+img.t{width:32%;border-radius:8px}
+</style></head><body>
+<header>MATERIAL ID<small>Physical Identity &middot; Prototype v0.1 &middot; thresholds NOT validated</small></header>
+<main id="app"></main>
+<script src="https://docs.opencv.org/4.10.0/opencv.js" async onload="cvLoaded()"></script>
+<script>
+const ALGO='orb-ransac-0.1';
+// UNVALIDATED starting thresholds. Calibrate with real same-item / different-item tests before any real use.
+const CFG={minSharp:60,minBright:50,maxBright:215,steadyFrames:8,roi:720,minInliers:25,reviewBelow:12,station:'STATION-01',operator:'OP-01'};
+let cvReady=false;function cvLoaded(){cv['onRuntimeInitialized']=()=>{cvReady=true;const l=document.getElementById('load');if(l)l.textContent='Vision engine ready'}}
+// ---------- DB ----------
+let db;const dbp=new Promise((res,rej)=>{const r=indexedDB.open('materialid',1);r.onupgradeneeded=()=>{const d=r.result;d.createObjectStore('items',{keyPath:'itemId'});d.createObjectStore('audit',{autoIncrement:true})};r.onsuccess=()=>{db=r.result;res()};r.onerror=()=>rej(r.error)});
+const tx=(s,m,f)=>new Promise((res,rej)=>{const t=db.transaction(s,m),q=f(t.objectStore(s));t.oncomplete=()=>res(q.result);t.onerror=()=>rej(t.error)});
+const getItem=id=>tx('items','readonly',s=>s.get(id));
+const addItem=rec=>tx('items','readwrite',s=>s.add(rec)); // add() fails if ID exists: no overwrite
+const audit=(a,id,x)=>tx('audit','readwrite',s=>s.add({t:new Date().toISOString(),a,id,x,op:CFG.operator}));
+// ---------- helpers ----------
+const $=s=>document.querySelector(s),app=$('#app');
+const beep=()=>{try{const c=new AudioContext(),o=c.createOscillator();o.frequency.value=880;o.connect(c.destination);o.start();setTimeout(()=>o.stop(),120)}catch(e){}};
+function home(){stopCam();app.innerHTML=`<p id="load">${cvReady?'Vision engine ready':'Loading vision engine…'}</p>
+<button class="big" onclick="start('out')">OUTBOUND<small>Register Item</small></button>
+<button class="big alt" onclick="start('ret')">RETURNS<small>Verify Item</small></button>
+<p class="note">Specialist and admin interfaces: not built yet (Phase 3).</p>`}
+function start(mode){app.innerHTML=`<h2>${mode=='out'?'Register Item':'Verify Item'}</h2><p>Enter Item ID (barcode scanning: Phase 2)</p>
+<input id="id" autocomplete="off" placeholder="Item ID"><div id="err" style="color:var(--rd);font-weight:600"></div>
+<button class="btn" id="go">Continue</button><button class="btn g" onclick="home()">Back</button>`;
+$('#go').onclick=async()=>{const id=$('#id').value.trim();if(!id)return $('#err').textContent='Item ID required.';
+ if(!cvReady)return $('#err').textContent='Vision engine still loading (needs internet). Try again.';
+ const ex=await getItem(id);
+ if(mode=='out'){if(ex)return $('#err').textContent='This Item ID is already registered. Originals cannot be overwritten.';
+  const sku=prompt('SKU (optional)')||'';const model=prompt('Brand / Model (optional)')||'';
+  run({mode,id,steps:['overview','material','label'],meta:{sku,model}})}
+ else{if(!ex){await audit('return-no-record',id);return result('REVIEW','No original record found','A missing record is not proof of counterfeiting. Send for specialist review.')}
+  run({mode,id,steps:['material','label'],ref:ex})}}}
+// ---------- camera + quality ----------
+let stream,loopOn=false;
+function stopCam(){loopOn=false;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null}
+function quality(v,cv_){ // returns metrics on centre ROI of live frame
+ const w=v.videoWidth,h=v.videoHeight,s=Math.min(w,h)*.55,c=document.createElement('canvas');c.width=c.height=256;
+ c.getContext('2d').drawImage(v,(w-s)/2,(h-s)/2,s,s,0,0,256,256);
+ const src=cv.imread(c),g=new cv.Mat(),lap=new cv.Mat(),m=new cv.Mat(),sd=new cv.Mat();
+ cv.cvtColor(src,g,cv.COLOR_RGBA2GRAY);cv.Laplacian(g,lap,cv.CV_64F);cv.meanStdDev(lap,m,sd);
+ const sharp=sd.data64F[0]**2;const bright=cv.mean(g)[0];
+ const small=new cv.Mat();cv.resize(g,small,new cv.Size(32,32));const arr=Uint8Array.from(small.data);
+ src.delete();g.delete();lap.delete();m.delete();sd.delete();small.delete();return{sharp,bright,arr}}
+async function capture(label,hint){return new Promise(async res=>{
+ app.innerHTML=`<div id="cam"><video id="v" playsinline muted autoplay></video><div id="box"></div><div id="msg">Starting camera…</div></div>
+ <button class="btn g" onclick="home()">Cancel</button><p class="note">${hint}</p>`;
+ try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:3840},height:{ideal:2160}},audio:false})}catch(e){$('#msg').textContent='Camera unavailable: '+e.name;return}
+ const v=$('#v');v.srcObject=stream;await v.play();loopOn=true;let prev=null,steady=0;
+ const tick=()=>{if(!loopOn)return;const q=quality(v),msg=$('#msg'),box=$('#box');
+  let motion=1e9;if(prev){let d=0;for(let i=0;i<1024;i++)d+=Math.abs(q.arr[i]-prev[i]);motion=d/1024}prev=q.arr;
+  let t='',ok=false;
+  if(q.bright<CFG.minBright)t='Too dark';else if(q.bright>CFG.maxBright)t='Too bright / glare';
+  else if(motion>4){t='Hold still';steady=0}else if(q.sharp<CFG.minSharp){t='Move closer/further to focus';steady=0}
+  else{steady++;t='Hold still…';ok=true}
+  box.className=ok?'ok':'';msg.textContent=t+' · '+label;
+  if(ok&&steady>=CFG.steadyFrames){loopOn=false;beep();const w=v.videoWidth,h=v.videoHeight,s=Math.min(w,h)*.55,o=Math.min(CFG.roi,s);
+   const full=document.createElement('canvas');full.width=w;full.height=h;full.getContext('2d').drawImage(v,0,0);
+   const roi=document.createElement('canvas');roi.width=roi.height=o;roi.getContext('2d').drawImage(v,(w-s)/2,(h-s)/2,s,s,0,0,o,o);
+   stopCam();res({roi,full,q:{sharp:Math.round(q.sharp),bright:Math.round(q.bright)}});return}
+  setTimeout(tick,120)};tick()})}
+// ---------- vision ----------
+function features(canvas){const src=cv.imread(canvas),g=new cv.Mat();cv.cvtColor(src,g,cv.COLOR_RGBA2GRAY);
+ const cl=new cv.CLAHE(3,new cv.Size(8,8));cl.apply(g,g);
+ const orb=new cv.ORB(1500),kp=new cv.KeyPointVector(),d=new cv.Mat();orb.detectAndCompute(g,new cv.Mat(),kp,d);
+ const pts=[];for(let i=0;i<kp.size();i++){const p=kp.get(i).pt;pts.push(p.x,p.y)}
+ const r={pts,desc:Array.from(d.data),rows:d.rows};src.delete();g.delete();kp.delete();d.delete();orb.delete();cl.delete();return r}
+function compare(A,B){ // A reference, B new. returns inliers/matches
+ if(A.rows<20||B.rows<20)return{inl:0,good:0,usable:false};
+ const mk=f=>{const m=new cv.Mat(f.rows,32,cv.CV_8U);m.data.set(f.desc);return m};
+ const a=mk(A),b=mk(B),bf=new cv.BFMatcher(cv.NORM_HAMMING,false),mv=new cv.DMatchVectorVector();bf.knnMatch(b,a,mv,2);
+ const sp=[],dp=[];for(let i=0;i<mv.size();i++){const m=mv.get(i);if(m.size()<2)continue;const m0=m.get(0),m1=m.get(1);
+  if(m0.distance<.75*m1.distance){sp.push(B.pts[2*m0.queryIdx],B.pts[2*m0.queryIdx+1]);dp.push(A.pts[2*m0.trainIdx],A.pts[2*m0.trainIdx+1])}}
+ const good=sp.length/2;let inl=0;
+ if(good>=8){const s=cv.matFromArray(good,1,cv.CV_32FC2,sp),d=cv.matFromArray(good,1,cv.CV_32FC2,dp),mask=new cv.Mat(),H=cv.findHomography(s,d,cv.RANSAC,4,mask);
+  if(!H.empty())for(let i=0;i<mask.rows;i++)if(mask.data[i])inl++;s.delete();d.delete();mask.delete();H.delete()}
+ a.delete();b.delete();bf.delete();mv.delete();return{inl,good,usable:true}}
+const url=c=>c.toDataURL('image/jpeg',.92);
+// ---------- workflows ----------
+async function run(S){const out={};
+ const hints={overview:'Place the whole product in view.',material:'Place the material area (e.g. interior lower corner) in the box. Directional light from the side.',label:'Place the interior brand label in the box.'};
+ for(const st of S.steps){const c=await capture(st.toUpperCase(),hints[st]);if(!c)return;out[st]=c}
+ if(S.mode=='out')return register(S,out);return verify(S,out)}
+async function register(S,o){
+ const rec={itemId:S.id,sku:S.meta.sku,model:S.meta.model,algo:ALGO,station:CFG.station,operator:CFG.operator,ts:new Date().toISOString(),
+  recipe:{orientation:'unspecified (Phase 2)',roi:'centre-of-frame',captureSizePx:CFG.roi,lighting:'manual side LED',camera:'device default'},
+  overview:url(o.overview.full.constructor?o.overview.roi:o.overview.roi),
+  material:{img:url(o.material.roi),q:o.material.q,feat:features(o.material.roi)},
+  label:{img:url(o.label.roi),q:o.label.q,feat:features(o.label.roi)}};
+ const weak=[rec.material,rec.label].filter(x=>x.feat.rows<150).length;
+ if(weak==2)return result('RECAPTURE','Not enough surface detail','This material may be unsuitable for reliable registration. Nothing was saved.');
+ try{await addItem(rec)}catch(e){return result('REVIEW','Save failed',String(e.name))}
+ const chk=await getItem(S.id);if(!chk)return result('REVIEW','Save could not be verified','');
+ await audit('registered',S.id,ALGO);
+ result('DONE','IDENTITY REGISTERED',`Item ${S.id} saved and verified in the database.`+(weak?' Warning: one fingerprint has low detail.':''),[rec.overview,rec.material.img,rec.label.img])}
+async function verify(S,o){const R=S.ref,res={};
+ for(const k of ['material','label']){const q=o[k].q;
+  if(q.sharp<CFG.minSharp||q.bright<CFG.minBright||q.bright>CFG.maxBright){res[k]={s:'Q'};continue}
+  const f=features(o[k].roi),c=compare(R[k].feat,f);res[k]={s:!c.usable?'Q':c.inl>=CFG.minInliers?'M':c.inl<CFG.reviewBelow?'X':'U',inl:c.inl}}
+ const s=Object.values(res).map(x=>x.s);let v,t,p;
+ if(s.every(x=>x=='M')){v='PASS';t='Identity verified';p='Continue standard return processing.'}
+ else if(s.includes('Q')){v='RECAPTURE';t='Retake capture';p='Image quality or positioning was insufficient. Repeat following the guide.'}
+ else{v='REVIEW';t='Refer to review';p='Physical identity could not be confirmed. This is not proof of counterfeiting.'}
+ await audit('verify-'+v,S.id,{res,algo:ALGO,cfg:{min:CFG.minInliers,rev:CFG.reviewBelow}});
+ result(v,t,p,[R.material.img,o.material.roi.toDataURL('image/jpeg',.8),o.label.roi.toDataURL('image/jpeg',.8)])}
+function result(v,t,p,imgs=[]){app.innerHTML=`<div class="res ${v}"><h1>${v=='DONE'?t:v+' — '+t}</h1><p>${p}</p></div>${imgs.map(i=>`<img class="t" src="${i}">`).join('')}<br><button class="btn" onclick="home()">Next item</button>`}
+dbp.then(home);
+</script></body></html>
