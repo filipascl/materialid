@@ -29,7 +29,7 @@ video{width:100%;display:block}
 #load{font-size:13px;color:var(--k)}
 img.t{width:32%;border-radius:8px}
 </style></head><body>
-<header>MATERIAL ID<small>Physical Identity &middot; Prototype v0.1 &middot; thresholds NOT validated</small></header>
+<header>MATERIAL ID<small>Physical Identity &middot; Prototype v0.3 &middot; build 15-Dec-B &middot; thresholds NOT validated</small></header>
 <main id="app"></main>
 <script src="https://docs.opencv.org/4.10.0/opencv.js" async onload="cvLoaded()"></script>
 <script>
@@ -155,7 +155,7 @@ const ds=(c,w)=>{const d=document.createElement('canvas');d.width=w;d.height=Mat
 function locate(rf,live){const c=compare(rf.f,features(live,1500));if(!c.H||c.inlBest<12)return null;const h=inv3(c.H),n=rf.n,[x,y]=ap(h,n/2,n/2),[x1,y1]=ap(h,0,n/2),[x2,y2]=ap(h,n,n/2);
  return{x,y,ang:Math.atan2(y2-y1,x2-x1)*180/Math.PI,sc:Math.hypot(x2-x1,y2-y1)/n,inl:c.inl,quad:[[0,0],[n,0],[n,n],[0,n]].map(q=>ap(h,q[0],q[1]).map(Math.round))}}
 // where was the captured area inside the overview photo? (stored so returns can show it)
-function place(ov,ovF,roi,w,h){const n=Math.round(ov.width/w*Math.min(w,h)*.55),c=compare(ovF,features(ds(roi,n)));if(!c.H||c.inlBest<12)return null;
+function place(ov,ovF,roi,w,h){const n=Math.round(ov.width/w*Math.min(w,h)*.55),c=compare(ovF,features(ds(roi,n),1500));if(!c.H||c.inlBest<12)return null;
  return[[0,0],[n,0],[n,n],[0,n]].map(p=>{const q=ap(c.H,p[0],p[1]);return[+(q[0]/ov.width).toFixed(4),+(q[1]/ov.height).toFixed(4)]})}
 const ovHtml=r=>`<div style="position:relative"><img src="${r.ov}" style="width:100%;border-radius:10px">${r.quad?`<svg viewBox="0 0 1 1" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%"><polygon points="${r.quad.map(p=>p.join(',')).join(' ')}" fill="rgba(46,158,91,.2)" stroke="#2e9e5b" stroke-width="3" vector-effect="non-scaling-stroke"/></svg>`:''}</div><p class="note">Original photo${r.quad?' with the area to capture (green)':''}. Bring this area into the box.</p>`;
 function overlap(q,W,H,n){const k=.25,w=Math.ceil(W*k),h=Math.ceil(H*k),c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d');x.fillStyle='#fff';x.beginPath();q.forEach((p,i)=>i?x.lineTo(p[0]*k,p[1]*k):x.moveTo(p[0]*k,p[1]*k));x.closePath();x.fill();
@@ -185,15 +185,21 @@ const url=c=>c.toDataURL('image/jpeg',.92);
 async function run(S){const out={};
  const hints={overview:'Step back: show the WHOLE item. This photo is only for the record.',material:'Place the material area (e.g. interior lower corner) in the box. Directional light from the side.',label:'Place the interior brand label in the box.'};
  for(const st of S.steps){const c=await capture(st.toUpperCase(),hints[st],st!=='overview',S.ref&&st!=='overview'?{img:S.ref[st].img,ov:S.ref.overview,quad:st=='material'?S.ref.placeMat:S.ref.placeLab}:null,st==='overview');if(!c)return;out[st]=c}
- app.innerHTML='<h2>Analysing…</h2><p>Please wait a few seconds. Do not close the app.</p>';await new Promise(r=>setTimeout(r,80));
+ app.innerHTML='<h2>Analysing…</h2><p id="ana">Please wait. Do not close the app.</p>';await new Promise(r=>setTimeout(r,80));
  try{if(S.mode=='out')return await register(S,out);return await verify(S,out)}
  catch(e){console.error(e);result('REVIEW','Processing error','Nothing was saved. Error: '+(e&&e.message||e)+'. Please send this text to the developer.')}}
-async function register(S,o){const fw=o.overview.full.width,fh=o.overview.full.height,ov=ds(o.overview.full,960),ovF=features(ov);
+const ana=async t=>{const e=$('#ana');if(e)e.textContent=t;await new Promise(r=>setTimeout(r,40))}; // lets the screen repaint between heavy steps
+async function register(S,o){const fw=o.overview.full.width,fh=o.overview.full.height;
+ await ana('1/5 Preparing overview…');const ov=ds(o.overview.full,960),ovF=features(ov,1500);
+ await ana('2/5 Locating material area…');const placeMat=place(ov,ovF,o.material.roi,fw,fh);
+ await ana('3/5 Locating label area…');const placeLab=place(ov,ovF,o.label.roi,fw,fh);
+ await ana('4/5 Reading material fingerprint…');const featMat=features(o.material.roi);
+ await ana('5/5 Reading label fingerprint…');const featLab=features(o.label.roi);await ana('Saving…');
  const rec={itemId:S.id,sku:S.meta.sku,model:S.meta.model,algo:ALGO,station:CFG.station,operator:CFG.operator,ts:new Date().toISOString(),
   recipe:{orientation:'unspecified (Phase 2)',roi:'centre-of-frame',captureSizePx:CFG.roi,lighting:'manual side LED',camera:o.material.cam||'unknown',overviewCamera:o.overview.cam||'unknown'},
-  overview:url(ov),placeMat:place(ov,ovF,o.material.roi,fw,fh),placeLab:place(ov,ovF,o.label.roi,fw,fh),
-  material:{img:url(o.material.roi),q:o.material.q,feat:features(o.material.roi)},
-  label:{img:url(o.label.roi),q:o.label.q,feat:features(o.label.roi)}};
+  overview:url(ov),placeMat,placeLab,
+  material:{img:url(o.material.roi),q:o.material.q,feat:featMat},
+  label:{img:url(o.label.roi),q:o.label.q,feat:featLab}};
  const weak=[rec.material,rec.label].filter(x=>x.feat.rows<150).length;
  if(weak==2)return result('RECAPTURE','Not enough surface detail','This material may be unsuitable for reliable registration. Nothing was saved.');
  try{await addItem(rec)}catch(e){return result('REVIEW','Save failed',String(e.name))}
