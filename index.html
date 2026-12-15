@@ -29,10 +29,13 @@ video{width:100%;display:block}
 #load{font-size:13px;color:var(--k)}
 img.t{width:32%;border-radius:8px}
 </style></head><body>
-<header>MATERIAL ID<small>Physical Identity &middot; Prototype v0.3 &middot; build 15-Dec-B &middot; thresholds NOT validated</small></header>
+<header>MATERIAL ID<small>Physical Identity &middot; Prototype v0.3 &middot; build 15-Dec-D &middot; thresholds NOT validated</small></header>
 <main id="app"></main>
 <script src="https://docs.opencv.org/4.10.0/opencv.js" async onload="cvLoaded()"></script>
 <script>
+// Any hidden error is shown on screen (red banner) so it can be photographed and sent for diagnosis.
+function showErr(m){let b=document.getElementById('errb');if(!b){b=document.createElement('div');b.id='errb';b.style.cssText='position:fixed;left:0;right:0;bottom:0;z-index:99;background:#c0392b;color:#fff;padding:12px;font-size:14px;max-height:40vh;overflow:auto';document.body.appendChild(b)}b.textContent='Error: '+m+' — screenshot this and send it.'}
+window.addEventListener('error',e=>showErr((e.message||'script error')+' (line '+(e.lineno||'?')+')'));window.addEventListener('unhandledrejection',e=>showErr(String((e.reason&&e.reason.message)||e.reason)));
 const ALGO='orb-multi-0.2';
 // UNVALIDATED starting thresholds. Calibrate with real same-item / different-item tests before any real use.
 const CFG={minSharp:60,minBright:50,maxBright:215,holdMs:3000,minFine:4.0,diffMinFs:12,diffPsr:3.5,ratio:.8,ransac:8,gOv:.6,oOv:.3,maxRotG:30,scaleG:[.6,1.7],maxDiffFrac:.12,maxMotion:12,roi:720,minInliers:40,reviewBelow:20,station:'STATION-01',operator:'OP-01'};
@@ -126,9 +129,16 @@ async function capture(label,hint,needSharp=true,ref=null,wide=false){
    stopCam();res({roi,full,cam:camInfo,q:{sharp:Math.round(q.sharp),bright:Math.round(q.bright)}});return}
   setTimeout(tick,120)};tick()})}
 // ---------- vision ----------
+// The official OpenCV.js build does not bind ORB's ScoreType argument, so only use constructor forms that exist there; fall back step by step.
+function mkORB(nf){let o=null;
+ try{o=new cv.ORB(nf,1.2,8,31,0,2)}catch(e){}
+ if(!o){try{o=new cv.ORB(nf)}catch(e){}}
+ if(!o)o=new cv.ORB();
+ try{o.setMaxFeatures(nf)}catch(e){} try{o.setFastThreshold(5)}catch(e){} // optional setters: used only if this build has them
+ return o}
 function features(canvas,nf=3000){const src=cv.imread(canvas),g=new cv.Mat();cv.cvtColor(src,g,cv.COLOR_RGBA2GRAY);
  const cl=new cv.CLAHE(3,new cv.Size(8,8));cl.apply(g,g);
- const orb=new cv.ORB(nf,1.2,8,15,0,2,0,31,5),kp=new cv.KeyPointVector(),d=new cv.Mat();orb.detectAndCompute(g,new cv.Mat(),kp,d);
+ const orb=mkORB(nf),kp=new cv.KeyPointVector(),d=new cv.Mat();orb.detectAndCompute(g,new cv.Mat(),kp,d);
  const pts=[];for(let i=0;i<kp.size();i++){const p=kp.get(i).pt;pts.push(p.x,p.y)}
  const r={pts,desc:Array.from(d.data),rows:d.rows};src.delete();g.delete();kp.delete();d.delete();orb.delete();cl.delete();return r}
 function compare(A,B){ // position/rotation/scale tolerant, bending tolerant: up to 3 local models (each = one locally-rigid piece of the item)
