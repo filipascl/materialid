@@ -33,9 +33,9 @@ img.t{width:32%;border-radius:8px}
 <main id="app"></main>
 <script src="https://docs.opencv.org/4.10.0/opencv.js" async onload="cvLoaded()"></script>
 <script>
-const ALGO='orb-ransac-0.1';
+const ALGO='orb-multi-0.2';
 // UNVALIDATED starting thresholds. Calibrate with real same-item / different-item tests before any real use.
-const CFG={minSharp:60,minBright:50,maxBright:215,holdMs:3000,minFine:0.30,tolPos:.05,tolAng:5,tolScale:.05,diffPatch:.2,maxDiffFrac:.25,maxMotion:12,roi:720,minInliers:25,reviewBelow:12,station:'STATION-01',operator:'OP-01'};
+const CFG={minSharp:60,minBright:50,maxBright:215,holdMs:3000,minFine:4.0,diffMinFs:12,diffPsr:3.5,ratio:.8,ransac:8,gOv:.6,oOv:.3,maxRotG:30,scaleG:[.6,1.7],maxDiffFrac:.12,maxMotion:12,roi:720,minInliers:40,reviewBelow:20,station:'STATION-01',operator:'OP-01'};
 let cvReady=false;function cvLoaded(){cv['onRuntimeInitialized']=()=>{cvReady=true;const l=document.getElementById('load');if(l)l.textContent='Vision engine ready'}}
 // ---------- DB ----------
 let db;const dbp=new Promise((res,rej)=>{const r=indexedDB.open('materialid',1);r.onupgradeneeded=()=>{const d=r.result;d.createObjectStore('items',{keyPath:'itemId'});d.createObjectStore('audit',{autoIncrement:true})};r.onsuccess=()=>{db=r.result;res()};r.onerror=()=>rej(r.error)});
@@ -62,7 +62,7 @@ $('#go').onclick=async()=>{const id=$('#id').value.trim();if(!id)return $('#err'
  else{if(!ex){await audit('return-no-record',id);return result('REVIEW','No original record found','A missing record is not proof of counterfeiting. Send for specialist review.')}
   run({mode,id,steps:['material','label'],ref:ex})}}}
 // ---------- camera + quality ----------
-let stream,loopOn=false;
+let stream,loopOn=false,lensCount=0;
 function stopCam(){loopOn=false;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null}
 function quality(v,cv_){ // returns metrics on centre ROI of live frame
  const w=v.videoWidth,h=v.videoHeight,s=Math.min(w,h)*.55,c=document.createElement('canvas');c.width=c.height=256;
@@ -72,14 +72,24 @@ function quality(v,cv_){ // returns metrics on centre ROI of live frame
  const sharp=sd.data64F[0]**2;const bright=cv.mean(g)[0];
  const small=new cv.Mat();cv.resize(g,small,new cv.Size(32,32));const arr=Uint8Array.from(small.data);
  src.delete();g.delete();lap.delete();m.delete();sd.delete();small.delete();return{sharp,bright,arr}}
-async function capture(label,hint,needSharp=true,ref=null){
- await new Promise(r=>{app.innerHTML=`<h2>${label}</h2><p>${hint}</p>${ref?ovHtml(ref)+`<p><b>What this area looks like (original ${label.toLowerCase()} photo)</b></p><img src="${ref.img}" style="width:100%;border-radius:10px">`:''}<p class="note"><b>Standard:</b> interior facing up · item flat · same orientation every time · fill the box with the surface, not the edge of the item. The photo is taken automatically after a 3-second hold.</p><button class="btn" id="st">Start camera</button><button class="btn g" onclick="home()">Cancel</button>`;$('#st').onclick=r});
+async function capture(label,hint,needSharp=true,ref=null,wide=false){
+ await new Promise(r=>{app.innerHTML=`<h2>${label}</h2><p>${hint}</p>${ref?ovHtml(ref)+`<p><b>What this area looks like (original ${label.toLowerCase()} photo)</b></p><img src="${ref.img}" style="width:100%;border-radius:10px">`:''}<p class="note">${wide?'<b>Standard:</b> step back until the WHOLE item is visible. This photo is only for the record. Taken automatically after a 3-second hold (or use Switch lens for a wider lens).':'<b>Standard:</b> interior facing up · item flat · same orientation every time · fill the box with the surface, not the edge of the item. The photo is taken automatically after a 3-second hold.'}</p><button class="btn" id="st">Start camera</button><button class="btn g" onclick="home()">Cancel</button>`;$('#st').onclick=r});
  return new Promise(async res=>{
- app.innerHTML=`<div id="cam"><video id="v" playsinline muted autoplay></video><div id="box"></div><svg id="pl" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none" preserveAspectRatio="none"></svg><div id="arr" style="position:absolute;top:8px;left:0;right:0;text-align:center;font-size:64px;color:#fff;text-shadow:0 0 8px #000"></div>${ref?`<img src="${ref.img}" style="position:absolute;top:8px;right:8px;width:26%;border:2px solid #fff;border-radius:8px">`:''}<div id="msg">Starting camera…</div></div>
- <button class="btn" onclick="window.forceCap=true">Capture now (test)</button><button class="btn g" onclick="home()">Cancel</button><p class="note">${hint}</p>`;
- try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:3840},height:{ideal:2160}},audio:false})}catch(e){$('#msg').textContent='Camera unavailable: '+e.name;return}
- const v=$('#v');v.srcObject=stream;await v.play();loopOn=true;let prev=null,cd=0,loc=null,kk=0,rf=null;if(ref){const c0=await loadC(ref.img),sm=document.createElement('canvas');sm.width=sm.height=384;sm.getContext('2d').drawImage(c0,0,0,384,384);rf={f:features(sm),n:384}}
- const tick=()=>{if(!loopOn)return;const q=quality(v),msg=$('#msg'),box=$('#box');
+ app.innerHTML=`<div id="cam"><video id="v" playsinline muted autoplay></video><div id="box" style="${wide?'display:none':''}"></div><svg id="pl" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none" preserveAspectRatio="none"></svg><div id="arr" style="position:absolute;top:8px;left:0;right:0;text-align:center;font-size:64px;color:#fff;text-shadow:0 0 8px #000"></div>${ref?`<img src="${ref.img}" style="position:absolute;top:8px;right:8px;width:26%;border:2px solid #fff;border-radius:8px">`:''}<div id="msg">Starting camera…</div></div>
+ <button class="btn" onclick="window.forceCap=true">Capture now (test)</button><button class="btn g" onclick="window.nextLens=true">Switch lens</button><button class="btn g" onclick="home()">Cancel</button><p class="note">${hint}</p>`;
+ const v=$('#v'),camInfo={};let opening=false;
+ const openCam=async()=>{if(stream)stream.getTracks().forEach(t=>t.stop());let devs=[];try{devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind=='videoinput'&&!/front|user/i.test(d.label))}catch(e){}
+  lensCount=devs.length;const c={video:{width:{ideal:3840},height:{ideal:2160}},audio:false},li=window.lensIdx||0;if(li&&devs[li-1])c.video.deviceId={exact:devs[li-1].deviceId};else c.video.facingMode='environment';
+  stream=await navigator.mediaDevices.getUserMedia(c);v.srcObject=stream;await v.play();const tr=stream.getVideoTracks()[0],cp=tr.getCapabilities?tr.getCapabilities():{};
+  if(wide&&cp.zoom&&cp.zoom.min<1.0001){try{await tr.applyConstraints({advanced:[{zoom:cp.zoom.min}]})}catch(e){}}
+  camInfo.label=tr.label;camInfo.w=v.videoWidth;camInfo.h=v.videoHeight;camInfo.zoom=(tr.getSettings&&tr.getSettings().zoom)||null};
+ try{await openCam()}catch(e){$('#msg').textContent='Camera unavailable: '+e.name;return}
+ loopOn=true;
+ let prev=null,cd=0,loc=null,kk=0,rf=null;if(ref){const c0=await loadC(ref.img),sm=document.createElement('canvas');sm.width=sm.height=384;sm.getContext('2d').drawImage(c0,0,0,384,384);rf={f:features(sm),n:384}}
+ const tick=()=>{if(!loopOn)return;
+  if(window.nextLens&&!opening){window.nextLens=false;opening=true;window.lensIdx=((window.lensIdx||0)+1)%(lensCount+1);openCam().catch(()=>{}).then(()=>{opening=false;prev=null;cd=0;loc=null});setTimeout(tick,200);return}
+  if(opening){setTimeout(tick,200);return}
+  const q=quality(v),msg=$('#msg'),box=$('#box');
   let motion=1e9;if(prev){let d=0;for(let i=0;i<1024;i++)d+=Math.abs(q.arr[i]-prev[i]);motion=d/1024}prev=q.arr;
   let t='',ok=false;
   if(q.bright<CFG.minBright)t='Too dark';else if(q.bright>CFG.maxBright)t='Too bright / glare';
@@ -88,46 +98,61 @@ async function capture(label,hint,needSharp=true,ref=null){
   let gl='',dev='';
   if(rf){if(!(kk++%3)){const w=v.videoWidth,h=v.videoHeight,sc=rf.n/(Math.min(w,h)*.55),lc=document.createElement('canvas');lc.width=Math.round(w*sc);lc.height=Math.round(h*sc);lc.getContext('2d').drawImage(v,0,0,lc.width,lc.height);loc=locate(rf,lc);if(loc){loc.W=lc.width;loc.H=lc.height}}
    const pl=$('#pl');
-   if(loc){const dx=(loc.W/2-loc.x)/rf.n,dy=(loc.H/2-loc.y)/rf.n,dv={p:Math.hypot(dx,dy),a:Math.abs(loc.ang),s:Math.abs(loc.sc-1)},T=CFG,
-     lv=(dv.p<=T.tolPos&&dv.a<=T.tolAng&&dv.s<=T.tolScale)?0:(dv.p<=3*T.tolPos&&dv.a<=3*T.tolAng&&dv.s<=3*T.tolScale)?1:2,col=['#2e9e5b','#e0a21a','#c0392b'][lv];
+   if(loc){const T=CFG,ov=overlap(loc.quad,loc.W,loc.H,rf.n),dx=(loc.W/2-loc.x)/rf.n,dy=(loc.H/2-loc.y)/rf.n,okG=Math.abs(loc.ang)<=T.maxRotG&&loc.sc>=T.scaleG[0]&&loc.sc<=T.scaleG[1],
+     lv=(ov>=T.gOv&&okG)?0:(ov>=T.oOv)?1:2,col=['#2e9e5b','#e0a21a','#c0392b'][lv];
     pl.setAttribute('viewBox','0 0 '+loc.W+' '+loc.H);pl.innerHTML='<polygon points="'+loc.quad.map(q=>q.join(',')).join(' ')+'" fill="'+col+'33" stroke="'+col+'" stroke-width="5" vector-effect="non-scaling-stroke"/>';
     box.style.borderColor=col;
-    if(lv){ok=false;const g=dv.p>T.tolPos?(Math.abs(dx)>=Math.abs(dy)?(dx>0?['Move item right','→']:['Move item left','←']):(dy>0?['Move item down','↓']:['Move item up','↑'])):dv.a>T.tolAng?(loc.ang>0?['Rotate item left','↺']:['Rotate item right','↻']):(loc.sc>1?['Lower / flatten item','⇩']:['Raise item','⇧']);t=g[0]+(lv==1?' (almost)':'');gl=g[1]}
-    dev=' · off '+Math.round(dv.p*100)+'% · rot '+Math.round(dv.a)+'° · scale '+(loc.sc>=1?'+':'')+Math.round((loc.sc-1)*100)+'%'}
+    if(lv){ok=false;let g;
+     if(ov<T.gOv&&Math.hypot(dx,dy)>.1)g=Math.abs(dx)>=Math.abs(dy)?(dx>0?['Move item right','→']:['Move item left','←']):(dy>0?['Move item down','↓']:['Move item up','↑']);
+     else if(Math.abs(loc.ang)>T.maxRotG)g=loc.ang>0?['Rotate item left','↺']:['Rotate item right','↻'];
+     else if(loc.sc>T.scaleG[1])g=['Lower / flatten item','⇩'];else if(loc.sc<T.scaleG[0])g=['Raise item','⇧'];else g=['Adjust slightly','•'];
+     t=g[0]+(lv==1?' (almost)':'');gl=g[1]}
+    dev=' · overlap '+Math.round(ov*100)+'% · rot '+Math.round(Math.abs(loc.ang))+'° · scale '+(loc.sc>=1?'+':'')+Math.round((loc.sc-1)*100)+'%'}
    else{pl.innerHTML='';box.style.borderColor='#c0392b';ok=false;t='Reference area not visible — see photo'}}
   $('#arr').textContent=gl;
-  if(!ok)cd=0;box.className=ok?'ok':'';msg.innerHTML=t+' · '+label+'<br><small style="font-weight:400;font-size:13px">'+(dev?dev.slice(3)+' · ':'')+'sharp '+Math.round(q.sharp)+' · light '+Math.round(q.bright)+' · motion '+(motion>1e8?'-':motion.toFixed(1))+'</small>';
+  if(!ok)cd=0;box.className=ok?'ok':'';msg.innerHTML=t+' · '+label+'<br><small style="font-weight:400;font-size:13px">'+(dev?dev.slice(3)+' · ':'')+'lens '+(window.lensIdx||0)+'/'+lensCount+' · sharp '+Math.round(q.sharp)+' · light '+Math.round(q.bright)+' · motion '+(motion>1e8?'-':motion.toFixed(1))+'</small>';
   if((ok&&Date.now()-cd>=CFG.holdMs)||window.forceCap){window.forceCap=false;loopOn=false;beep();const w=v.videoWidth,h=v.videoHeight,s=Math.min(w,h)*.55,o=Math.min(CFG.roi,s);
    const full=document.createElement('canvas');full.width=w;full.height=h;full.getContext('2d').drawImage(v,0,0);
    const roi=document.createElement('canvas');roi.width=roi.height=o;roi.getContext('2d').drawImage(v,(w-s)/2,(h-s)/2,s,s,0,0,o,o);
-   stopCam();res({roi,full,q:{sharp:Math.round(q.sharp),bright:Math.round(q.bright)}});return}
+   stopCam();res({roi,full,cam:camInfo,q:{sharp:Math.round(q.sharp),bright:Math.round(q.bright)}});return}
   setTimeout(tick,120)};tick()})}
 // ---------- vision ----------
-function features(canvas){const src=cv.imread(canvas),g=new cv.Mat();cv.cvtColor(src,g,cv.COLOR_RGBA2GRAY);
+function features(canvas,nf=3000){const src=cv.imread(canvas),g=new cv.Mat();cv.cvtColor(src,g,cv.COLOR_RGBA2GRAY);
  const cl=new cv.CLAHE(3,new cv.Size(8,8));cl.apply(g,g);
- const orb=new cv.ORB(1500),kp=new cv.KeyPointVector(),d=new cv.Mat();orb.detectAndCompute(g,new cv.Mat(),kp,d);
+ const orb=new cv.ORB(nf,1.2,8,15,0,2,0,31,5),kp=new cv.KeyPointVector(),d=new cv.Mat();orb.detectAndCompute(g,new cv.Mat(),kp,d);
  const pts=[];for(let i=0;i<kp.size();i++){const p=kp.get(i).pt;pts.push(p.x,p.y)}
  const r={pts,desc:Array.from(d.data),rows:d.rows};src.delete();g.delete();kp.delete();d.delete();orb.delete();cl.delete();return r}
-function compare(A,B){
- if(A.rows<20||B.rows<20)return{inl:0,good:0,usable:false};
+function compare(A,B){ // position/rotation/scale tolerant, bending tolerant: up to 3 local models (each = one locally-rigid piece of the item)
+ if(A.rows<20||B.rows<20)return{inl:0,inlBest:0,good:0,usable:false};
  const mk=f=>{const m=new cv.Mat(f.rows,32,cv.CV_8U);m.data.set(f.desc);return m};
  const a=mk(A),b=mk(B),bf=new cv.BFMatcher(cv.NORM_HAMMING,false),mv=new cv.DMatchVectorVector();bf.knnMatch(b,a,mv,2);
- const sp=[],dp=[];for(let i=0;i<mv.size();i++){const m=mv.get(i);if(m.size()<2)continue;const m0=m.get(0),m1=m.get(1);
-  if(m0.distance<.75*m1.distance){sp.push(B.pts[2*m0.queryIdx],B.pts[2*m0.queryIdx+1]);dp.push(A.pts[2*m0.trainIdx],A.pts[2*m0.trainIdx+1])}}
- const good=sp.length/2;let inl=0,Hd=null;
- if(good>=8){const s=cv.matFromArray(good,1,cv.CV_32FC2,sp),d=cv.matFromArray(good,1,cv.CV_32FC2,dp),mask=new cv.Mat(),H=cv.findHomography(s,d,cv.RANSAC,4,mask);
-  if(!H.empty()){Hd=Array.from(H.data64F);for(let i=0;i<mask.rows;i++)if(mask.data[i])inl++}s.delete();d.delete();mask.delete();H.delete()}
- a.delete();b.delete();bf.delete();mv.delete();return{inl,good,usable:true,H:Hd}}
+ let pool=[];for(let i=0;i<mv.size();i++){const m=mv.get(i);if(m.size()<2)continue;const m0=m.get(0),m1=m.get(1);
+  if(m0.distance<CFG.ratio*m1.distance)pool.push([B.pts[2*m0.queryIdx],B.pts[2*m0.queryIdx+1],A.pts[2*m0.trainIdx],A.pts[2*m0.trainIdx+1]])}
+ const good=pool.length,models=[];
+ for(let r=0;r<3&&pool.length>=8;r++){const n=pool.length,s1=cv.matFromArray(n,1,cv.CV_32FC2,pool.flatMap(p=>[p[0],p[1]])),d1=cv.matFromArray(n,1,cv.CV_32FC2,pool.flatMap(p=>[p[2],p[3]])),mask=new cv.Mat(),H=cv.findHomography(s1,d1,cv.RANSAC,CFG.ransac,mask);
+  let k=0,keep=[];if(!H.empty()){for(let i=0;i<mask.rows;i++){if(mask.data[i])k++;else keep.push(pool[i])}if(k>=6)models.push({k,H:Array.from(H.data64F)})}
+  s1.delete();d1.delete();mask.delete();H.delete();if(k<6)break;pool=keep}
+ a.delete();b.delete();bf.delete();mv.delete();
+ const best=models.reduce((x,y)=>!x||y.k>x.k?y:x,null);
+ return{inl:models.reduce((t,m)=>t+m.k,0),inlBest:best?best.k:0,good,usable:true,H:best?best.H:null,models:models.length}}
+// Is the best alignment (new->ref) close to a plain shift/rotation at the same scale? Only then the fine-texture check is meaningful.
+function isRigid(H,m,n){const c=[[0,0],[m,0],[m,m],[0,m]].map(p=>ap(H,p[0],p[1])),sd=[0,1,2,3].map(i=>Math.hypot(c[(i+1)%4][0]-c[i][0],c[(i+1)%4][1]-c[i][1])),mean=sd.reduce((x,y)=>x+y)/4;
+ const an=[0,1,2,3].map(i=>{const a=c[i],b=c[(i+1)%4],d=c[(i+3)%4],v1=[b[0]-a[0],b[1]-a[1]],v2=[d[0]-a[0],d[1]-a[1]];return Math.acos((v1[0]*v2[0]+v1[1]*v2[1])/(Math.hypot(...v1)*Math.hypot(...v2)))*180/Math.PI});
+ return Math.max(...sd)/Math.min(...sd)<1.15&&an.every(x=>Math.abs(x-90)<8)&&mean/n>.8&&mean/n<1.25}
 const inv3=m=>{const r0=[m[4]*m[8]-m[5]*m[7],m[2]*m[7]-m[1]*m[8],m[1]*m[5]-m[2]*m[4]],r1=[m[5]*m[6]-m[3]*m[8],m[0]*m[8]-m[2]*m[6],m[2]*m[3]-m[0]*m[5]],r2=[m[3]*m[7]-m[4]*m[6],m[1]*m[6]-m[0]*m[7],m[0]*m[4]-m[1]*m[3]],D=m[0]*r0[0]+m[1]*r1[0]+m[2]*r2[0];return[...r0,...r1,...r2].map(x=>x/D)};
 const ap=(h,x,y)=>{const w=h[6]*x+h[7]*y+h[8];return[(h[0]*x+h[1]*y+h[2])/w,(h[3]*x+h[4]*y+h[5])/w]};
 const ds=(c,w)=>{const d=document.createElement('canvas');d.width=w;d.height=Math.round(c.height*w/c.width);d.getContext('2d').drawImage(c,0,0,d.width,d.height);return d};
 // where is the stored reference area inside the live frame? (position, rotation, scale)
-function locate(rf,live){const c=compare(rf.f,features(live));if(!c.H||c.inl<10)return null;const h=inv3(c.H),n=rf.n,[x,y]=ap(h,n/2,n/2),[x1,y1]=ap(h,0,n/2),[x2,y2]=ap(h,n,n/2);
+function locate(rf,live){const c=compare(rf.f,features(live,1500));if(!c.H||c.inlBest<12)return null;const h=inv3(c.H),n=rf.n,[x,y]=ap(h,n/2,n/2),[x1,y1]=ap(h,0,n/2),[x2,y2]=ap(h,n,n/2);
  return{x,y,ang:Math.atan2(y2-y1,x2-x1)*180/Math.PI,sc:Math.hypot(x2-x1,y2-y1)/n,inl:c.inl,quad:[[0,0],[n,0],[n,n],[0,n]].map(q=>ap(h,q[0],q[1]).map(Math.round))}}
 // where was the captured area inside the overview photo? (stored so returns can show it)
-function place(ov,ovF,roi,w,h){const n=Math.round(ov.width/w*Math.min(w,h)*.55),c=compare(ovF,features(ds(roi,n)));if(!c.H||c.inl<15)return null;
+function place(ov,ovF,roi,w,h){const n=Math.round(ov.width/w*Math.min(w,h)*.55),c=compare(ovF,features(ds(roi,n)));if(!c.H||c.inlBest<12)return null;
  return[[0,0],[n,0],[n,n],[0,n]].map(p=>{const q=ap(c.H,p[0],p[1]);return[+(q[0]/ov.width).toFixed(4),+(q[1]/ov.height).toFixed(4)]})}
 const ovHtml=r=>`<div style="position:relative"><img src="${r.ov}" style="width:100%;border-radius:10px">${r.quad?`<svg viewBox="0 0 1 1" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%"><polygon points="${r.quad.map(p=>p.join(',')).join(' ')}" fill="rgba(46,158,91,.2)" stroke="#2e9e5b" stroke-width="3" vector-effect="non-scaling-stroke"/></svg>`:''}</div><p class="note">Original photo${r.quad?' with the area to capture (green)':''}. Bring this area into the box.</p>`;
+function overlap(q,W,H,n){const k=.25,w=Math.ceil(W*k),h=Math.ceil(H*k),c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d');x.fillStyle='#fff';x.beginPath();q.forEach((p,i)=>i?x.lineTo(p[0]*k,p[1]*k):x.moveTo(p[0]*k,p[1]*k));x.closePath();x.fill();
+ const d=x.getImageData(0,0,w,h).data,x0=(W-n)/2*k,x1=(W+n)/2*k,y0=(H-n)/2*k,y1=(H+n)/2*k;let a=0,ib=0;
+ for(let j=0;j<h;j++)for(let i=0;i<w;i++)if(d[(j*w+i)*4+3]>128){a++;if(i>=x0&&i<x1&&j>=y0&&j<y1)ib++}
+ const m=Math.min(a,(x1-x0)*(y1-y0));return m>0?ib/m:0}
 const loadC=u=>new Promise(r=>{const i=new Image();i.onload=()=>{const c=document.createElement('canvas');c.width=i.width;c.height=i.height;c.getContext('2d').drawImage(i,0,0);r(c)};i.src=u});
 // Fine-texture score + difference map. Align new->ref, then compare patch by patch:
 //  fine  = high-pass (fibre/grain scale) -> identity evidence;  struct = band-pass (weave/stitch/strand scale) -> structural differences.
@@ -137,22 +162,24 @@ function fineScore(refC,newC,Hd){const a=cv.imread(refC),b=cv.imread(newC),ga=ne
   f32=m=>{const f=new cv.Mat();m.convertTo(f,cv.CV_32F);return f},
   hp=f=>{const b2=bl(f,2),o=new cv.Mat();cv.subtract(f,b2,o);b2.delete();return o},
   bp=f=>{const b1=bl(f,1.5),b2=bl(f,6),o=new cv.Mat();cv.subtract(b1,b2,o);b1.delete();b2.delete();return o};
- const fa=f32(ga),fb=f32(w),A=hp(fa),B=hp(fb),SA=bp(fa),SB=bp(fb),n=ga.cols,P=64,S=12,N=6,st=Math.max(1,Math.floor((n-P-2*S)/(N-1))),v=[],diffs=[];let tex=0;
- const mt=(X,Y,x,y)=>{const t=Y.roi(new cv.Rect(x,y,P,P)),sr=X.roi(new cv.Rect(x-S,y-S,P+2*S,P+2*S)),r=new cv.Mat();cv.matchTemplate(sr,t,r,cv.TM_CCOEFF_NORMED);const q=cv.minMaxLoc(r).maxVal;t.delete();sr.delete();r.delete();return isFinite(q)?q:0};
+ const fa=f32(ga),fb=f32(w),A=hp(fa),B=hp(fb),SA=bp(fa),SB=bp(fb),n=ga.cols,P=64,S=24,N=6,st=Math.max(1,Math.floor((n-P-2*S)/(N-1))),v=[],diffs=[];let tex=0;
+ const mt=(X,Y,x,y)=>{const t=Y.roi(new cv.Rect(x,y,P,P)),sr=X.roi(new cv.Rect(x-S,y-S,P+2*S,P+2*S)),r=new cv.Mat();cv.matchTemplate(sr,t,r,cv.TM_CCOEFF_NORMED); // peak-to-sidelobe ratio: how distinct is the best match vs the rest of the search area (robust to mild bending)
+  const mx=cv.minMaxLoc(r),rd=r.data32F,rw=r.cols,rh=r.rows;let sm=0,sq=0,cn=0;for(let yy=0;yy<rh;yy++)for(let xx=0;xx<rw;xx++){if(Math.abs(xx-mx.maxLoc.x)<=5&&Math.abs(yy-mx.maxLoc.y)<=5)continue;const q=rd[yy*rw+xx];sm+=q;sq+=q*q;cn++}
+  const mean=sm/cn,sd=Math.sqrt(Math.max(1e-9,sq/cn-mean*mean)),psr=(mx.maxVal-mean)/sd;t.delete();sr.delete();r.delete();return isFinite(psr)?psr:0};
  for(let i=0;i<N;i++)for(let j=0;j<N;j++){const x=S+i*st,y=S+j*st;if(x+P+S>n||y+P+S>ga.rows)continue;
   const t=B.roi(new cv.Rect(x,y,P,P)),m=new cv.Mat(),sd=new cv.Mat();cv.meanStdDev(t,m,sd);const sdv=sd.data64F[0];t.delete();m.delete();sd.delete();
-  if(sdv<=.8)continue;tex++;v.push(mt(A,B,x,y));const qs=mt(SA,SB,x,y);if(qs<CFG.diffPatch)diffs.push({x,y,w:P,h:P,q:+qs.toFixed(2)})}
+  if(sdv<=.8)continue;tex++;v.push(mt(A,B,x,y));const qs=mt(SA,SB,x,y);if(qs<CFG.diffPsr)diffs.push({x,y,w:P,h:P,q:+qs.toFixed(1)})}
  [a,b,ga,gb,w,H,fa,fb,A,B,SA,SB].forEach(x=>x.delete());
  if(v.length<6)return{fs:0,frac:0,diffs:[],n:v.length};v.sort((x,y)=>x-y);return{fs:v[v.length>>1],frac:diffs.length/tex,diffs,n:tex}}
 const url=c=>c.toDataURL('image/jpeg',.92);
 // ---------- workflows ----------
 async function run(S){const out={};
- const hints={overview:'Place the whole product in view.',material:'Place the material area (e.g. interior lower corner) in the box. Directional light from the side.',label:'Place the interior brand label in the box.'};
- for(const st of S.steps){const c=await capture(st.toUpperCase(),hints[st],st!=='overview',S.ref&&st!=='overview'?{img:S.ref[st].img,ov:S.ref.overview,quad:st=='material'?S.ref.placeMat:S.ref.placeLab}:null);if(!c)return;out[st]=c}
+ const hints={overview:'Step back: show the WHOLE item. This photo is only for the record.',material:'Place the material area (e.g. interior lower corner) in the box. Directional light from the side.',label:'Place the interior brand label in the box.'};
+ for(const st of S.steps){const c=await capture(st.toUpperCase(),hints[st],st!=='overview',S.ref&&st!=='overview'?{img:S.ref[st].img,ov:S.ref.overview,quad:st=='material'?S.ref.placeMat:S.ref.placeLab}:null,st==='overview');if(!c)return;out[st]=c}
  if(S.mode=='out')return register(S,out);return verify(S,out)}
 async function register(S,o){const fw=o.overview.full.width,fh=o.overview.full.height,ov=ds(o.overview.full,960),ovF=features(ov);
  const rec={itemId:S.id,sku:S.meta.sku,model:S.meta.model,algo:ALGO,station:CFG.station,operator:CFG.operator,ts:new Date().toISOString(),
-  recipe:{orientation:'unspecified (Phase 2)',roi:'centre-of-frame',captureSizePx:CFG.roi,lighting:'manual side LED',camera:'device default'},
+  recipe:{orientation:'unspecified (Phase 2)',roi:'centre-of-frame',captureSizePx:CFG.roi,lighting:'manual side LED',camera:o.material.cam||'unknown',overviewCamera:o.overview.cam||'unknown'},
   overview:url(ov),placeMat:place(ov,ovF,o.material.roi,fw,fh),placeLab:place(ov,ovF,o.label.roi,fw,fh),
   material:{img:url(o.material.roi),q:o.material.q,feat:features(o.material.roi)},
   label:{img:url(o.label.roi),q:o.label.q,feat:features(o.label.roi)}};
@@ -165,7 +192,12 @@ async function register(S,o){const fw=o.overview.full.width,fh=o.overview.full.h
 async function verify(S,o){const R=S.ref,res={};
  for(const k of ['material','label']){const q=o[k].q;
   if(q.sharp<CFG.minSharp||q.bright<CFG.minBright||q.bright>CFG.maxBright){res[k]={s:'Q'};continue}
-  const f=features(o[k].roi),c=compare(R[k].feat,f);const fr=c.H?fineScore(await loadC(R[k].img),o[k].roi,c.H):{fs:0,frac:0,diffs:[],n:0};const strong=c.inl>=CFG.minInliers&&fr.fs>=CFG.minFine;res[k]={s:!c.usable?'Q':strong&&fr.frac>CFG.maxDiffFrac?'D':strong?'M':c.inl<CFG.reviewBelow?'X':'U',inl:c.inl,fs:+fr.fs.toFixed(2),df:+fr.frac.toFixed(2),diffs:fr.diffs}}
+  const f=features(o[k].roi),c=compare(R[k].feat,f);let fr={fs:0,frac:0,diffs:[],n:0},rigid=false,st;
+  if(!c.usable)st='Q';
+  else if(c.inl<CFG.minInliers)st=c.inl<CFG.reviewBelow?'X':'U';
+  else{const rc=await loadC(R[k].img);rigid=!!c.H&&isRigid(c.H,o[k].roi.width,rc.width);
+   if(rigid){fr=fineScore(rc,o[k].roi,c.H);st=fr.fs<CFG.minFine?'U':(fr.fs>=CFG.diffMinFs&&fr.frac>CFG.maxDiffFrac)?'D':'M'}else st='M'} // flexible/non-rigid: identity rests on multi-model feature evidence only
+  res[k]={s:st,inl:c.inl,best:c.inlBest,models:c.models,mode:rigid?'rigid':'flex',fs:+fr.fs.toFixed(2),df:+fr.frac.toFixed(2),diffs:fr.diffs}}
  const s=Object.values(res).map(x=>x.s);let v,t,p,extra='';
  if(s.every(x=>x=='M')){v='PASS';t='Identity verified';p='Continue standard return processing.'}
  else if(s.includes('D')){v='REVIEW';t='Structural difference detected';p='The areas match in position, but part of the structure differs from the original. See the red areas. This is not proof of counterfeiting.';
