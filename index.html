@@ -29,7 +29,7 @@ video{width:100%;display:block}
 #load{font-size:13px;color:var(--k)}
 img.t{width:32%;border-radius:8px}
 </style></head><body>
-<header>MATERIAL ID<small>Physical Identity &middot; Prototype v0.3 &middot; build 15-Dec-D &middot; thresholds NOT validated</small></header>
+<header>MATERIAL ID<small>Physical Identity &middot; Prototype v0.3 &middot; build 15-Dec-E &middot; thresholds NOT validated</small></header>
 <main id="app"></main>
 <script src="https://docs.opencv.org/4.10.0/opencv.js" async onload="cvLoaded()"></script>
 <script>
@@ -78,8 +78,8 @@ function quality(v,cv_){ // returns metrics on centre ROI of live frame
 async function capture(label,hint,needSharp=true,ref=null,wide=false){
  await new Promise(r=>{app.innerHTML=`<h2>${label}</h2><p>${hint}</p>${ref?ovHtml(ref)+`<p><b>What this area looks like (original ${label.toLowerCase()} photo)</b></p><img src="${ref.img}" style="width:100%;border-radius:10px">`:''}<p class="note">${wide?'<b>Standard:</b> step back until the WHOLE item is visible. This photo is only for the record. Taken automatically after a 3-second hold (or use Switch lens for a wider lens).':'<b>Standard:</b> interior facing up · item flat · same orientation every time · fill the box with the surface, not the edge of the item. The photo is taken automatically after a 3-second hold.'}</p><button class="btn" id="st">Start camera</button><button class="btn g" onclick="home()">Cancel</button>`;$('#st').onclick=r});
  return new Promise(async res=>{
- app.innerHTML=`<div id="cam"><video id="v" playsinline muted autoplay style="position:absolute;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none"></video><canvas id="pv" style="width:100%;display:block;background:#000"></canvas><div id="box" style="${wide?'display:none':''}"></div><svg id="pl" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none" preserveAspectRatio="none"></svg><div id="arr" style="position:absolute;top:8px;left:0;right:0;text-align:center;font-size:64px;color:#fff;text-shadow:0 0 8px #000"></div>${ref?`<img src="${ref.img}" style="position:absolute;top:8px;right:8px;width:26%;border:2px solid #fff;border-radius:8px">`:''}<div id="msg">Starting camera…</div></div>
- <button class="btn" onclick="window.forceCap=true">Capture now (test)</button><button class="btn g" onclick="window.nextLens=true">Switch lens</button><button class="btn g" onclick="home()">Cancel</button><p class="note">${hint}</p>`;
+ app.innerHTML=`<div id="cam"><video id="v" playsinline muted autoplay style="position:absolute;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none"></video><canvas id="pv" style="width:100%;display:block;background:#000"></canvas>${ref?`<img id="gh" src="${ref.img}" style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:55%;aspect-ratio:1;object-fit:cover;opacity:.4;border-radius:12px;pointer-events:none">`:''}<div id="box" style="${wide?'display:none':''}"></div><svg id="pl" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none" preserveAspectRatio="none"></svg><div id="arr" style="position:absolute;top:8px;left:0;right:0;text-align:center;font-size:64px;color:#fff;text-shadow:0 0 8px #000"></div>${ref?`<img src="${ref.img}" style="position:absolute;top:8px;right:8px;width:26%;border:2px solid #fff;border-radius:8px">`:''}<div id="msg">Starting camera…</div></div>
+ <button class="btn" onclick="window.forceCap=true">${ref?'Capture':'Capture now (test)'}</button>${ref?`<button class="btn g" onclick="const g=document.getElementById('gh');if(g){const o=+g.style.opacity;g.style.opacity=o>.5?0:o>.2?.65:.4}">Ghost</button>`:''}<button class="btn g" onclick="window.nextLens=true">Switch lens</button><button class="btn g" onclick="home()">Cancel</button><p class="note">${hint}</p>`;
  window.lensIdx=0;const v=$('#v'),camInfo={};let opening=false,badSince=0;
  const openCam=async()=>{if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;
   const li=window.lensIdx||0,base={width:{ideal:3840},height:{ideal:2160}};
@@ -108,9 +108,9 @@ async function capture(label,hint,needSharp=true,ref=null,wide=false){
   else if(motion>CFG.maxMotion){t='Hold still';cd=0}else if(needSharp&&q.sharp<CFG.minSharp){t='Move closer/further to focus';cd=0}
   else{ok=true;if(!cd)cd=Date.now();t='Hold still… '+Math.max(1,Math.ceil((CFG.holdMs-(Date.now()-cd))/1000))}
   let gl='',dev='';
-  if(rf){if(!(kk++%3)){const w=v.videoWidth,h=v.videoHeight,sc=rf.n/(Math.min(w,h)*.55),lc=document.createElement('canvas');lc.width=Math.round(w*sc);lc.height=Math.round(h*sc);lc.getContext('2d').drawImage(v,0,0,lc.width,lc.height);loc=locate(rf,lc);if(loc){loc.W=lc.width;loc.H=lc.height}}
+  if(rf){if(!(kk++%3)){const w=v.videoWidth,h=v.videoHeight,sc=rf.n/(Math.min(w,h)*.55),lc=document.createElement('canvas');lc.width=Math.round(w*sc);lc.height=Math.round(h*sc);lc.getContext('2d').drawImage(v,0,0,lc.width,lc.height);loc=locate(rf,lc);if(loc&&!loc.weak){loc.W=lc.width;loc.H=lc.height}}
    const pl=$('#pl');
-   if(loc){const T=CFG,ov=overlap(loc.quad,loc.W,loc.H,rf.n),dx=(loc.W/2-loc.x)/rf.n,dy=(loc.H/2-loc.y)/rf.n,okG=Math.abs(loc.ang)<=T.maxRotG&&loc.sc>=T.scaleG[0]&&loc.sc<=T.scaleG[1],
+   if(loc&&!loc.weak){const T=CFG,ov=overlap(loc.quad,loc.W,loc.H,rf.n),dx=(loc.W/2-loc.x)/rf.n,dy=(loc.H/2-loc.y)/rf.n,okG=Math.abs(loc.ang)<=T.maxRotG&&loc.sc>=T.scaleG[0]&&loc.sc<=T.scaleG[1],
      lv=(ov>=T.gOv&&okG)?0:(ov>=T.oOv)?1:2,col=['#2e9e5b','#e0a21a','#c0392b'][lv];
     pl.setAttribute('viewBox','0 0 '+loc.W+' '+loc.H);pl.innerHTML='<polygon points="'+loc.quad.map(q=>q.join(',')).join(' ')+'" fill="'+col+'33" stroke="'+col+'" stroke-width="5" vector-effect="non-scaling-stroke"/>';
     box.style.borderColor=col;
@@ -120,7 +120,7 @@ async function capture(label,hint,needSharp=true,ref=null,wide=false){
      else if(loc.sc>T.scaleG[1])g=['Lower / flatten item','⇩'];else if(loc.sc<T.scaleG[0])g=['Raise item','⇧'];else g=['Adjust slightly','•'];
      t=g[0]+(lv==1?' (almost)':'');gl=g[1]}
     dev=' · overlap '+Math.round(ov*100)+'% · rot '+Math.round(Math.abs(loc.ang))+'° · scale '+(loc.sc>=1?'+':'')+Math.round((loc.sc-1)*100)+'%'}
-   else{pl.innerHTML='';box.style.borderColor='#c0392b';ok=false;t='Reference area not visible — see photo'}}
+   else{pl.innerHTML='';box.style.borderColor='';ok=false;t='No automatic match — line up with the ghost image, then press Capture';dev=' · match evidence '+(loc?loc.inl:0)+'/12'}}
   $('#arr').textContent=gl;
   if(!ok)cd=0;box.className=ok?'ok':'';msg.innerHTML=t+' · '+label+'<br><small style="font-weight:400;font-size:13px">'+(dev?dev.slice(3)+' · ':'')+'lens '+(window.lensIdx||0)+'/'+lensCount+(camInfo.label?' ('+camInfo.label.replace(/,? ?facing back/i,'').slice(0,22)+')':'')+' · sharp '+Math.round(q.sharp)+' · light '+Math.round(q.bright)+' · motion '+(motion>1e8?'-':motion.toFixed(1))+'</small>';
   if((ok&&Date.now()-cd>=CFG.holdMs)||window.forceCap){window.forceCap=false;loopOn=false;beep();const w=v.videoWidth,h=v.videoHeight,s=Math.min(w,h)*.55,o=Math.min(CFG.roi,s);
@@ -162,7 +162,7 @@ const inv3=m=>{const r0=[m[4]*m[8]-m[5]*m[7],m[2]*m[7]-m[1]*m[8],m[1]*m[5]-m[2]*
 const ap=(h,x,y)=>{const w=h[6]*x+h[7]*y+h[8];return[(h[0]*x+h[1]*y+h[2])/w,(h[3]*x+h[4]*y+h[5])/w]};
 const ds=(c,w)=>{const d=document.createElement('canvas');d.width=w;d.height=Math.round(c.height*w/c.width);d.getContext('2d').drawImage(c,0,0,d.width,d.height);return d};
 // where is the stored reference area inside the live frame? (position, rotation, scale)
-function locate(rf,live){const c=compare(rf.f,features(live,1500));if(!c.H||c.inlBest<12)return null;const h=inv3(c.H),n=rf.n,[x,y]=ap(h,n/2,n/2),[x1,y1]=ap(h,0,n/2),[x2,y2]=ap(h,n,n/2);
+function locate(rf,live){const c=compare(rf.f,features(live,1500));if(!c.H||c.inlBest<12)return{weak:true,inl:c.inlBest||0};const h=inv3(c.H),n=rf.n,[x,y]=ap(h,n/2,n/2),[x1,y1]=ap(h,0,n/2),[x2,y2]=ap(h,n,n/2);
  return{x,y,ang:Math.atan2(y2-y1,x2-x1)*180/Math.PI,sc:Math.hypot(x2-x1,y2-y1)/n,inl:c.inl,quad:[[0,0],[n,0],[n,n],[0,n]].map(q=>ap(h,q[0],q[1]).map(Math.round))}}
 // where was the captured area inside the overview photo? (stored so returns can show it)
 function place(ov,ovF,roi,w,h){const n=Math.round(ov.width/w*Math.min(w,h)*.55),c=compare(ovF,features(ds(roi,n),1500));if(!c.H||c.inlBest<12)return null;
