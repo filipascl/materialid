@@ -72,19 +72,25 @@ function quality(v,cv_){ // returns metrics on centre ROI of live frame
  const sharp=sd.data64F[0]**2;const bright=cv.mean(g)[0];
  const small=new cv.Mat();cv.resize(g,small,new cv.Size(32,32));const arr=Uint8Array.from(small.data);
  src.delete();g.delete();lap.delete();m.delete();sd.delete();small.delete();return{sharp,bright,arr}}
-async function capture(label,hint,needSharp=true){
- await new Promise(r=>{app.innerHTML=`<h2>${label}</h2><p>${hint}</p><p class="note"><b>Standard:</b> interior facing up · item flat · same orientation every time · fill the box with the surface, not the edge of the item. The photo is taken automatically after a 3-second hold.</p><button class="btn" id="st">Start camera</button><button class="btn g" onclick="home()">Cancel</button>`;$('#st').onclick=r});
+async function capture(label,hint,needSharp=true,ref=null){
+ await new Promise(r=>{app.innerHTML=`<h2>${label}</h2><p>${hint}</p>${ref?ovHtml(ref):''}<p class="note"><b>Standard:</b> interior facing up · item flat · same orientation every time · fill the box with the surface, not the edge of the item. The photo is taken automatically after a 3-second hold.</p><button class="btn" id="st">Start camera</button><button class="btn g" onclick="home()">Cancel</button>`;$('#st').onclick=r});
  return new Promise(async res=>{
- app.innerHTML=`<div id="cam"><video id="v" playsinline muted autoplay></video><div id="box"></div><div id="msg">Starting camera…</div></div>
+ app.innerHTML=`<div id="cam"><video id="v" playsinline muted autoplay></video><div id="box"></div><div id="tg" style="display:none;position:absolute;width:18px;height:18px;border-radius:50%;background:#e0a21a;transform:translate(-50%,-50%)"></div><div id="arr" style="position:absolute;top:8px;left:0;right:0;text-align:center;font-size:64px;color:#fff;text-shadow:0 0 8px #000"></div>${ref?`<img src="${ref.img}" style="position:absolute;top:8px;right:8px;width:26%;border:2px solid #fff;border-radius:8px">`:''}<div id="msg">Starting camera…</div></div>
  <button class="btn" onclick="window.forceCap=true">Capture now (test)</button><button class="btn g" onclick="home()">Cancel</button><p class="note">${hint}</p>`;
  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:3840},height:{ideal:2160}},audio:false})}catch(e){$('#msg').textContent='Camera unavailable: '+e.name;return}
- const v=$('#v');v.srcObject=stream;await v.play();loopOn=true;let prev=null,cd=0;
+ const v=$('#v');v.srcObject=stream;await v.play();loopOn=true;let prev=null,cd=0,loc=null,kk=0,rf=null;if(ref){const c0=await loadC(ref.img),sm=document.createElement('canvas');sm.width=sm.height=256;sm.getContext('2d').drawImage(c0,0,0,256,256);rf={f:features(sm),n:256}}
  const tick=()=>{if(!loopOn)return;const q=quality(v),msg=$('#msg'),box=$('#box');
   let motion=1e9;if(prev){let d=0;for(let i=0;i<1024;i++)d+=Math.abs(q.arr[i]-prev[i]);motion=d/1024}prev=q.arr;
   let t='',ok=false;
   if(q.bright<CFG.minBright)t='Too dark';else if(q.bright>CFG.maxBright)t='Too bright / glare';
   else if(motion>CFG.maxMotion){t='Hold still';steady=0}else if(needSharp&&q.sharp<CFG.minSharp){t='Move closer/further to focus';steady=0}
   else{ok=true;if(!cd)cd=Date.now();t='Hold still… '+Math.max(1,Math.ceil((CFG.holdMs-(Date.now()-cd))/1000))}
+  let gl='';
+  if(rf){if(!(kk++%3)){const w=v.videoWidth,h=v.videoHeight,sc=rf.n/(Math.min(w,h)*.55),lc=document.createElement('canvas');lc.width=Math.round(w*sc);lc.height=Math.round(h*sc);lc.getContext('2d').drawImage(v,0,0,lc.width,lc.height);loc=locate(rf,lc);if(loc){loc.W=lc.width;loc.H=lc.height}}
+   const tg=$('#tg');if(loc){tg.style.display='block';tg.style.left=loc.x/loc.W*100+'%';tg.style.top=loc.y/loc.H*100+'%';
+    const dx=(loc.W/2-loc.x)/rf.n,dy=(loc.H/2-loc.y)/rf.n,g=Math.abs(dx)>.12?(dx>0?['Move item right','→']:['Move item left','←']):Math.abs(dy)>.12?(dy>0?['Move item down','↓']:['Move item up','↑']):Math.abs(loc.ang)>8?(loc.ang>0?['Rotate item left','↺']:['Rotate item right','↻']):loc.sc>1.15?['Lower / flatten item','⇩']:loc.sc<.87?['Raise item','⇧']:null;
+    if(g){ok=false;t=g[0];gl=g[1]}}else{tg.style.display='none';ok=false;t='Find the reference area (see photo)'}}
+  $('#arr').textContent=gl;
   if(!ok)cd=0;box.className=ok?'ok':'';msg.innerHTML=t+' · '+label+'<br><small style="font-weight:400;font-size:13px">sharp '+Math.round(q.sharp)+' · light '+Math.round(q.bright)+' · motion '+(motion>1e8?'-':motion.toFixed(1))+'</small>';
   if((ok&&Date.now()-cd>=CFG.holdMs)||window.forceCap){window.forceCap=false;loopOn=false;beep();const w=v.videoWidth,h=v.videoHeight,s=Math.min(w,h)*.55,o=Math.min(CFG.roi,s);
    const full=document.createElement('canvas');full.width=w;full.height=h;full.getContext('2d').drawImage(v,0,0);
@@ -107,6 +113,16 @@ function compare(A,B){
  if(good>=8){const s=cv.matFromArray(good,1,cv.CV_32FC2,sp),d=cv.matFromArray(good,1,cv.CV_32FC2,dp),mask=new cv.Mat(),H=cv.findHomography(s,d,cv.RANSAC,4,mask);
   if(!H.empty()){Hd=Array.from(H.data64F);for(let i=0;i<mask.rows;i++)if(mask.data[i])inl++}s.delete();d.delete();mask.delete();H.delete()}
  a.delete();b.delete();bf.delete();mv.delete();return{inl,good,usable:true,H:Hd}}
+const inv3=m=>{const r0=[m[4]*m[8]-m[5]*m[7],m[2]*m[7]-m[1]*m[8],m[1]*m[5]-m[2]*m[4]],r1=[m[5]*m[6]-m[3]*m[8],m[0]*m[8]-m[2]*m[6],m[2]*m[3]-m[0]*m[5]],r2=[m[3]*m[7]-m[4]*m[6],m[1]*m[6]-m[0]*m[7],m[0]*m[4]-m[1]*m[3]],D=m[0]*r0[0]+m[1]*r1[0]+m[2]*r2[0];return[...r0,...r1,...r2].map(x=>x/D)};
+const ap=(h,x,y)=>{const w=h[6]*x+h[7]*y+h[8];return[(h[0]*x+h[1]*y+h[2])/w,(h[3]*x+h[4]*y+h[5])/w]};
+const ds=(c,w)=>{const d=document.createElement('canvas');d.width=w;d.height=Math.round(c.height*w/c.width);d.getContext('2d').drawImage(c,0,0,d.width,d.height);return d};
+// where is the stored reference area inside the live frame? (position, rotation, scale)
+function locate(rf,live){const c=compare(rf.f,features(live));if(!c.H||c.inl<15)return null;const h=inv3(c.H),n=rf.n,[x,y]=ap(h,n/2,n/2),[x1,y1]=ap(h,0,n/2),[x2,y2]=ap(h,n,n/2);
+ return{x,y,ang:Math.atan2(y2-y1,x2-x1)*180/Math.PI,sc:Math.hypot(x2-x1,y2-y1)/n,inl:c.inl}}
+// where was the captured area inside the overview photo? (stored so returns can show it)
+function place(ov,ovF,roi,w,h){const n=Math.round(ov.width/w*Math.min(w,h)*.55),c=compare(ovF,features(ds(roi,n)));if(!c.H||c.inl<15)return null;
+ return[[0,0],[n,0],[n,n],[0,n]].map(p=>{const q=ap(c.H,p[0],p[1]);return[+(q[0]/ov.width).toFixed(4),+(q[1]/ov.height).toFixed(4)]})}
+const ovHtml=r=>`<div style="position:relative"><img src="${r.ov}" style="width:100%;border-radius:10px">${r.quad?`<svg viewBox="0 0 1 1" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%"><polygon points="${r.quad.map(p=>p.join(',')).join(' ')}" fill="rgba(46,158,91,.2)" stroke="#2e9e5b" stroke-width="3" vector-effect="non-scaling-stroke"/></svg>`:''}</div><p class="note">Original photo${r.quad?' with the area to capture (green)':''}. Bring this area into the box.</p>`;
 const loadC=u=>new Promise(r=>{const i=new Image();i.onload=()=>{const c=document.createElement('canvas');c.width=i.width;c.height=i.height;c.getContext('2d').drawImage(i,0,0);r(c)};i.src=u});
 // Fine-texture score: align new->ref, high-pass (removes the printed/woven DESIGN, keeps fibre-scale detail), patch-wise normalised correlation. Returns median of 16 patches.
 function fineScore(refC,newC,Hd){const a=cv.imread(refC),b=cv.imread(newC),ga=new cv.Mat(),gb=new cv.Mat(),w=new cv.Mat(),H=cv.matFromArray(3,3,cv.CV_64F,Hd);
@@ -122,12 +138,12 @@ const url=c=>c.toDataURL('image/jpeg',.92);
 // ---------- workflows ----------
 async function run(S){const out={};
  const hints={overview:'Place the whole product in view.',material:'Place the material area (e.g. interior lower corner) in the box. Directional light from the side.',label:'Place the interior brand label in the box.'};
- for(const st of S.steps){const c=await capture(st.toUpperCase(),hints[st],st!=='overview');if(!c)return;out[st]=c}
+ for(const st of S.steps){const c=await capture(st.toUpperCase(),hints[st],st!=='overview',S.ref&&st!=='overview'?{img:S.ref[st].img,ov:S.ref.overview,quad:st=='material'?S.ref.placeMat:S.ref.placeLab}:null);if(!c)return;out[st]=c}
  if(S.mode=='out')return register(S,out);return verify(S,out)}
-async function register(S,o){
+async function register(S,o){const fw=o.overview.full.width,fh=o.overview.full.height,ov=ds(o.overview.full,960),ovF=features(ov);
  const rec={itemId:S.id,sku:S.meta.sku,model:S.meta.model,algo:ALGO,station:CFG.station,operator:CFG.operator,ts:new Date().toISOString(),
   recipe:{orientation:'unspecified (Phase 2)',roi:'centre-of-frame',captureSizePx:CFG.roi,lighting:'manual side LED',camera:'device default'},
-  overview:url(o.overview.full.constructor?o.overview.roi:o.overview.roi),
+  overview:url(ov),placeMat:place(ov,ovF,o.material.roi,fw,fh),placeLab:place(ov,ovF,o.label.roi,fw,fh),
   material:{img:url(o.material.roi),q:o.material.q,feat:features(o.material.roi)},
   label:{img:url(o.label.roi),q:o.label.q,feat:features(o.label.roi)}};
  const weak=[rec.material,rec.label].filter(x=>x.feat.rows<150).length;
