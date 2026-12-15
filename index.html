@@ -35,7 +35,7 @@ img.t{width:32%;border-radius:8px}
 <script>
 const ALGO='orb-ransac-0.1';
 // UNVALIDATED starting thresholds. Calibrate with real same-item / different-item tests before any real use.
-const CFG={minSharp:60,minBright:50,maxBright:215,steadyFrames:8,roi:720,minInliers:25,reviewBelow:12,station:'STATION-01',operator:'OP-01'};
+const CFG={minSharp:60,minBright:50,maxBright:215,steadyFrames:5,maxMotion:12,roi:720,minInliers:25,reviewBelow:12,station:'STATION-01',operator:'OP-01'};
 let cvReady=false;function cvLoaded(){cv['onRuntimeInitialized']=()=>{cvReady=true;const l=document.getElementById('load');if(l)l.textContent='Vision engine ready'}}
 // ---------- DB ----------
 let db;const dbp=new Promise((res,rej)=>{const r=indexedDB.open('materialid',1);r.onupgradeneeded=()=>{const d=r.result;d.createObjectStore('items',{keyPath:'itemId'});d.createObjectStore('audit',{autoIncrement:true})};r.onsuccess=()=>{db=r.result;res()};r.onerror=()=>rej(r.error)});
@@ -72,19 +72,19 @@ function quality(v,cv_){ // returns metrics on centre ROI of live frame
  const sharp=sd.data64F[0]**2;const bright=cv.mean(g)[0];
  const small=new cv.Mat();cv.resize(g,small,new cv.Size(32,32));const arr=Uint8Array.from(small.data);
  src.delete();g.delete();lap.delete();m.delete();sd.delete();small.delete();return{sharp,bright,arr}}
-async function capture(label,hint){return new Promise(async res=>{
+async function capture(label,hint,needSharp=true){return new Promise(async res=>{
  app.innerHTML=`<div id="cam"><video id="v" playsinline muted autoplay></video><div id="box"></div><div id="msg">Starting camera…</div></div>
- <button class="btn g" onclick="home()">Cancel</button><p class="note">${hint}</p>`;
+ <button class="btn" onclick="window.forceCap=true">Capture now (test)</button><button class="btn g" onclick="home()">Cancel</button><p class="note">${hint}</p>`;
  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:3840},height:{ideal:2160}},audio:false})}catch(e){$('#msg').textContent='Camera unavailable: '+e.name;return}
  const v=$('#v');v.srcObject=stream;await v.play();loopOn=true;let prev=null,steady=0;
  const tick=()=>{if(!loopOn)return;const q=quality(v),msg=$('#msg'),box=$('#box');
   let motion=1e9;if(prev){let d=0;for(let i=0;i<1024;i++)d+=Math.abs(q.arr[i]-prev[i]);motion=d/1024}prev=q.arr;
   let t='',ok=false;
   if(q.bright<CFG.minBright)t='Too dark';else if(q.bright>CFG.maxBright)t='Too bright / glare';
-  else if(motion>4){t='Hold still';steady=0}else if(q.sharp<CFG.minSharp){t='Move closer/further to focus';steady=0}
+  else if(motion>CFG.maxMotion){t='Hold still';steady=0}else if(needSharp&&q.sharp<CFG.minSharp){t='Move closer/further to focus';steady=0}
   else{steady++;t='Hold still…';ok=true}
-  box.className=ok?'ok':'';msg.textContent=t+' · '+label;
-  if(ok&&steady>=CFG.steadyFrames){loopOn=false;beep();const w=v.videoWidth,h=v.videoHeight,s=Math.min(w,h)*.55,o=Math.min(CFG.roi,s);
+  box.className=ok?'ok':'';msg.innerHTML=t+' · '+label+'<br><small style="font-weight:400;font-size:13px">sharp '+Math.round(q.sharp)+' · light '+Math.round(q.bright)+' · motion '+(motion>1e8?'-':motion.toFixed(1))+'</small>';
+  if((ok&&steady>=CFG.steadyFrames)||window.forceCap){window.forceCap=false;loopOn=false;beep();const w=v.videoWidth,h=v.videoHeight,s=Math.min(w,h)*.55,o=Math.min(CFG.roi,s);
    const full=document.createElement('canvas');full.width=w;full.height=h;full.getContext('2d').drawImage(v,0,0);
    const roi=document.createElement('canvas');roi.width=roi.height=o;roi.getContext('2d').drawImage(v,(w-s)/2,(h-s)/2,s,s,0,0,o,o);
    stopCam();res({roi,full,q:{sharp:Math.round(q.sharp),bright:Math.round(q.bright)}});return}
@@ -109,7 +109,7 @@ const url=c=>c.toDataURL('image/jpeg',.92);
 // ---------- workflows ----------
 async function run(S){const out={};
  const hints={overview:'Place the whole product in view.',material:'Place the material area (e.g. interior lower corner) in the box. Directional light from the side.',label:'Place the interior brand label in the box.'};
- for(const st of S.steps){const c=await capture(st.toUpperCase(),hints[st]);if(!c)return;out[st]=c}
+ for(const st of S.steps){const c=await capture(st.toUpperCase(),hints[st],st!=='overview');if(!c)return;out[st]=c}
  if(S.mode=='out')return register(S,out);return verify(S,out)}
 async function register(S,o){
  const rec={itemId:S.id,sku:S.meta.sku,model:S.meta.model,algo:ALGO,station:CFG.station,operator:CFG.operator,ts:new Date().toISOString(),
