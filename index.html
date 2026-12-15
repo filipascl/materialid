@@ -35,7 +35,7 @@ img.t{width:32%;border-radius:8px}
 <script>
 const ALGO='orb-ransac-0.1';
 // UNVALIDATED starting thresholds. Calibrate with real same-item / different-item tests before any real use.
-const CFG={minSharp:60,minBright:50,maxBright:215,holdMs:3000,minFine:0.30,maxMotion:12,roi:720,minInliers:25,reviewBelow:12,station:'STATION-01',operator:'OP-01'};
+const CFG={minSharp:60,minBright:50,maxBright:215,holdMs:3000,minFine:0.30,tolPos:.05,tolAng:5,tolScale:.05,diffPatch:.2,maxDiffFrac:.25,maxMotion:12,roi:720,minInliers:25,reviewBelow:12,station:'STATION-01',operator:'OP-01'};
 let cvReady=false;function cvLoaded(){cv['onRuntimeInitialized']=()=>{cvReady=true;const l=document.getElementById('load');if(l)l.textContent='Vision engine ready'}}
 // ---------- DB ----------
 let db;const dbp=new Promise((res,rej)=>{const r=indexedDB.open('materialid',1);r.onupgradeneeded=()=>{const d=r.result;d.createObjectStore('items',{keyPath:'itemId'});d.createObjectStore('audit',{autoIncrement:true})};r.onsuccess=()=>{db=r.result;res()};r.onerror=()=>rej(r.error)});
@@ -73,25 +73,30 @@ function quality(v,cv_){ // returns metrics on centre ROI of live frame
  const small=new cv.Mat();cv.resize(g,small,new cv.Size(32,32));const arr=Uint8Array.from(small.data);
  src.delete();g.delete();lap.delete();m.delete();sd.delete();small.delete();return{sharp,bright,arr}}
 async function capture(label,hint,needSharp=true,ref=null){
- await new Promise(r=>{app.innerHTML=`<h2>${label}</h2><p>${hint}</p>${ref?ovHtml(ref):''}<p class="note"><b>Standard:</b> interior facing up · item flat · same orientation every time · fill the box with the surface, not the edge of the item. The photo is taken automatically after a 3-second hold.</p><button class="btn" id="st">Start camera</button><button class="btn g" onclick="home()">Cancel</button>`;$('#st').onclick=r});
+ await new Promise(r=>{app.innerHTML=`<h2>${label}</h2><p>${hint}</p>${ref?ovHtml(ref)+`<p><b>What this area looks like (original ${label.toLowerCase()} photo)</b></p><img src="${ref.img}" style="width:100%;border-radius:10px">`:''}<p class="note"><b>Standard:</b> interior facing up · item flat · same orientation every time · fill the box with the surface, not the edge of the item. The photo is taken automatically after a 3-second hold.</p><button class="btn" id="st">Start camera</button><button class="btn g" onclick="home()">Cancel</button>`;$('#st').onclick=r});
  return new Promise(async res=>{
- app.innerHTML=`<div id="cam"><video id="v" playsinline muted autoplay></video><div id="box"></div><div id="tg" style="display:none;position:absolute;width:18px;height:18px;border-radius:50%;background:#e0a21a;transform:translate(-50%,-50%)"></div><div id="arr" style="position:absolute;top:8px;left:0;right:0;text-align:center;font-size:64px;color:#fff;text-shadow:0 0 8px #000"></div>${ref?`<img src="${ref.img}" style="position:absolute;top:8px;right:8px;width:26%;border:2px solid #fff;border-radius:8px">`:''}<div id="msg">Starting camera…</div></div>
+ app.innerHTML=`<div id="cam"><video id="v" playsinline muted autoplay></video><div id="box"></div><svg id="pl" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none" preserveAspectRatio="none"></svg><div id="arr" style="position:absolute;top:8px;left:0;right:0;text-align:center;font-size:64px;color:#fff;text-shadow:0 0 8px #000"></div>${ref?`<img src="${ref.img}" style="position:absolute;top:8px;right:8px;width:26%;border:2px solid #fff;border-radius:8px">`:''}<div id="msg">Starting camera…</div></div>
  <button class="btn" onclick="window.forceCap=true">Capture now (test)</button><button class="btn g" onclick="home()">Cancel</button><p class="note">${hint}</p>`;
  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:3840},height:{ideal:2160}},audio:false})}catch(e){$('#msg').textContent='Camera unavailable: '+e.name;return}
- const v=$('#v');v.srcObject=stream;await v.play();loopOn=true;let prev=null,cd=0,loc=null,kk=0,rf=null;if(ref){const c0=await loadC(ref.img),sm=document.createElement('canvas');sm.width=sm.height=256;sm.getContext('2d').drawImage(c0,0,0,256,256);rf={f:features(sm),n:256}}
+ const v=$('#v');v.srcObject=stream;await v.play();loopOn=true;let prev=null,cd=0,loc=null,kk=0,rf=null;if(ref){const c0=await loadC(ref.img),sm=document.createElement('canvas');sm.width=sm.height=384;sm.getContext('2d').drawImage(c0,0,0,384,384);rf={f:features(sm),n:384}}
  const tick=()=>{if(!loopOn)return;const q=quality(v),msg=$('#msg'),box=$('#box');
   let motion=1e9;if(prev){let d=0;for(let i=0;i<1024;i++)d+=Math.abs(q.arr[i]-prev[i]);motion=d/1024}prev=q.arr;
   let t='',ok=false;
   if(q.bright<CFG.minBright)t='Too dark';else if(q.bright>CFG.maxBright)t='Too bright / glare';
-  else if(motion>CFG.maxMotion){t='Hold still';steady=0}else if(needSharp&&q.sharp<CFG.minSharp){t='Move closer/further to focus';steady=0}
+  else if(motion>CFG.maxMotion){t='Hold still';cd=0}else if(needSharp&&q.sharp<CFG.minSharp){t='Move closer/further to focus';cd=0}
   else{ok=true;if(!cd)cd=Date.now();t='Hold still… '+Math.max(1,Math.ceil((CFG.holdMs-(Date.now()-cd))/1000))}
-  let gl='';
+  let gl='',dev='';
   if(rf){if(!(kk++%3)){const w=v.videoWidth,h=v.videoHeight,sc=rf.n/(Math.min(w,h)*.55),lc=document.createElement('canvas');lc.width=Math.round(w*sc);lc.height=Math.round(h*sc);lc.getContext('2d').drawImage(v,0,0,lc.width,lc.height);loc=locate(rf,lc);if(loc){loc.W=lc.width;loc.H=lc.height}}
-   const tg=$('#tg');if(loc){tg.style.display='block';tg.style.left=loc.x/loc.W*100+'%';tg.style.top=loc.y/loc.H*100+'%';
-    const dx=(loc.W/2-loc.x)/rf.n,dy=(loc.H/2-loc.y)/rf.n,g=Math.abs(dx)>.12?(dx>0?['Move item right','→']:['Move item left','←']):Math.abs(dy)>.12?(dy>0?['Move item down','↓']:['Move item up','↑']):Math.abs(loc.ang)>8?(loc.ang>0?['Rotate item left','↺']:['Rotate item right','↻']):loc.sc>1.15?['Lower / flatten item','⇩']:loc.sc<.87?['Raise item','⇧']:null;
-    if(g){ok=false;t=g[0];gl=g[1]}}else{tg.style.display='none';ok=false;t='Find the reference area (see photo)'}}
+   const pl=$('#pl');
+   if(loc){const dx=(loc.W/2-loc.x)/rf.n,dy=(loc.H/2-loc.y)/rf.n,dv={p:Math.hypot(dx,dy),a:Math.abs(loc.ang),s:Math.abs(loc.sc-1)},T=CFG,
+     lv=(dv.p<=T.tolPos&&dv.a<=T.tolAng&&dv.s<=T.tolScale)?0:(dv.p<=3*T.tolPos&&dv.a<=3*T.tolAng&&dv.s<=3*T.tolScale)?1:2,col=['#2e9e5b','#e0a21a','#c0392b'][lv];
+    pl.setAttribute('viewBox','0 0 '+loc.W+' '+loc.H);pl.innerHTML='<polygon points="'+loc.quad.map(q=>q.join(',')).join(' ')+'" fill="'+col+'33" stroke="'+col+'" stroke-width="5" vector-effect="non-scaling-stroke"/>';
+    box.style.borderColor=col;
+    if(lv){ok=false;const g=dv.p>T.tolPos?(Math.abs(dx)>=Math.abs(dy)?(dx>0?['Move item right','→']:['Move item left','←']):(dy>0?['Move item down','↓']:['Move item up','↑'])):dv.a>T.tolAng?(loc.ang>0?['Rotate item left','↺']:['Rotate item right','↻']):(loc.sc>1?['Lower / flatten item','⇩']:['Raise item','⇧']);t=g[0]+(lv==1?' (almost)':'');gl=g[1]}
+    dev=' · off '+Math.round(dv.p*100)+'% · rot '+Math.round(dv.a)+'° · scale '+(loc.sc>=1?'+':'')+Math.round((loc.sc-1)*100)+'%'}
+   else{pl.innerHTML='';box.style.borderColor='#c0392b';ok=false;t='Reference area not visible — see photo'}}
   $('#arr').textContent=gl;
-  if(!ok)cd=0;box.className=ok?'ok':'';msg.innerHTML=t+' · '+label+'<br><small style="font-weight:400;font-size:13px">sharp '+Math.round(q.sharp)+' · light '+Math.round(q.bright)+' · motion '+(motion>1e8?'-':motion.toFixed(1))+'</small>';
+  if(!ok)cd=0;box.className=ok?'ok':'';msg.innerHTML=t+' · '+label+'<br><small style="font-weight:400;font-size:13px">'+(dev?dev.slice(3)+' · ':'')+'sharp '+Math.round(q.sharp)+' · light '+Math.round(q.bright)+' · motion '+(motion>1e8?'-':motion.toFixed(1))+'</small>';
   if((ok&&Date.now()-cd>=CFG.holdMs)||window.forceCap){window.forceCap=false;loopOn=false;beep();const w=v.videoWidth,h=v.videoHeight,s=Math.min(w,h)*.55,o=Math.min(CFG.roi,s);
    const full=document.createElement('canvas');full.width=w;full.height=h;full.getContext('2d').drawImage(v,0,0);
    const roi=document.createElement('canvas');roi.width=roi.height=o;roi.getContext('2d').drawImage(v,(w-s)/2,(h-s)/2,s,s,0,0,o,o);
@@ -117,23 +122,28 @@ const inv3=m=>{const r0=[m[4]*m[8]-m[5]*m[7],m[2]*m[7]-m[1]*m[8],m[1]*m[5]-m[2]*
 const ap=(h,x,y)=>{const w=h[6]*x+h[7]*y+h[8];return[(h[0]*x+h[1]*y+h[2])/w,(h[3]*x+h[4]*y+h[5])/w]};
 const ds=(c,w)=>{const d=document.createElement('canvas');d.width=w;d.height=Math.round(c.height*w/c.width);d.getContext('2d').drawImage(c,0,0,d.width,d.height);return d};
 // where is the stored reference area inside the live frame? (position, rotation, scale)
-function locate(rf,live){const c=compare(rf.f,features(live));if(!c.H||c.inl<15)return null;const h=inv3(c.H),n=rf.n,[x,y]=ap(h,n/2,n/2),[x1,y1]=ap(h,0,n/2),[x2,y2]=ap(h,n,n/2);
- return{x,y,ang:Math.atan2(y2-y1,x2-x1)*180/Math.PI,sc:Math.hypot(x2-x1,y2-y1)/n,inl:c.inl}}
+function locate(rf,live){const c=compare(rf.f,features(live));if(!c.H||c.inl<10)return null;const h=inv3(c.H),n=rf.n,[x,y]=ap(h,n/2,n/2),[x1,y1]=ap(h,0,n/2),[x2,y2]=ap(h,n,n/2);
+ return{x,y,ang:Math.atan2(y2-y1,x2-x1)*180/Math.PI,sc:Math.hypot(x2-x1,y2-y1)/n,inl:c.inl,quad:[[0,0],[n,0],[n,n],[0,n]].map(q=>ap(h,q[0],q[1]).map(Math.round))}}
 // where was the captured area inside the overview photo? (stored so returns can show it)
 function place(ov,ovF,roi,w,h){const n=Math.round(ov.width/w*Math.min(w,h)*.55),c=compare(ovF,features(ds(roi,n)));if(!c.H||c.inl<15)return null;
  return[[0,0],[n,0],[n,n],[0,n]].map(p=>{const q=ap(c.H,p[0],p[1]);return[+(q[0]/ov.width).toFixed(4),+(q[1]/ov.height).toFixed(4)]})}
 const ovHtml=r=>`<div style="position:relative"><img src="${r.ov}" style="width:100%;border-radius:10px">${r.quad?`<svg viewBox="0 0 1 1" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%"><polygon points="${r.quad.map(p=>p.join(',')).join(' ')}" fill="rgba(46,158,91,.2)" stroke="#2e9e5b" stroke-width="3" vector-effect="non-scaling-stroke"/></svg>`:''}</div><p class="note">Original photo${r.quad?' with the area to capture (green)':''}. Bring this area into the box.</p>`;
 const loadC=u=>new Promise(r=>{const i=new Image();i.onload=()=>{const c=document.createElement('canvas');c.width=i.width;c.height=i.height;c.getContext('2d').drawImage(i,0,0);r(c)};i.src=u});
-// Fine-texture score: align new->ref, high-pass (removes the printed/woven DESIGN, keeps fibre-scale detail), patch-wise normalised correlation. Returns median of 16 patches.
+// Fine-texture score + difference map. Align new->ref, then compare patch by patch:
+//  fine  = high-pass (fibre/grain scale) -> identity evidence;  struct = band-pass (weave/stitch/strand scale) -> structural differences.
 function fineScore(refC,newC,Hd){const a=cv.imread(refC),b=cv.imread(newC),ga=new cv.Mat(),gb=new cv.Mat(),w=new cv.Mat(),H=cv.matFromArray(3,3,cv.CV_64F,Hd);
  cv.cvtColor(a,ga,cv.COLOR_RGBA2GRAY);cv.cvtColor(b,gb,cv.COLOR_RGBA2GRAY);cv.warpPerspective(gb,w,H,new cv.Size(ga.cols,ga.rows));
- const hp=m=>{const f=new cv.Mat(),bl=new cv.Mat(),o=new cv.Mat();m.convertTo(f,cv.CV_32F);cv.GaussianBlur(f,bl,new cv.Size(0,0),2);cv.subtract(f,bl,o);f.delete();bl.delete();return o};
- const A=hp(ga),B=hp(w),n=ga.cols,st=(n-128)/3,v=[];
- for(let i=0;i<4;i++)for(let j=0;j<4;j++){const x=16+Math.round(i*st),y=16+Math.round(j*st);if(x+112>n||y+112>ga.rows)continue;
-  const t=B.roi(new cv.Rect(x,y,96,96)),sr=A.roi(new cv.Rect(x-16,y-16,128,128)),m=new cv.Mat(),sd=new cv.Mat(),r=new cv.Mat();cv.meanStdDev(t,m,sd);
-  if(sd.data64F[0]>.8){cv.matchTemplate(sr,t,r,cv.TM_CCOEFF_NORMED);const q=cv.minMaxLoc(r).maxVal;if(isFinite(q))v.push(q)}
-  t.delete();sr.delete();m.delete();sd.delete();r.delete()}
- [a,b,ga,gb,w,H,A,B].forEach(x=>x.delete());if(v.length<6)return 0;v.sort((x,y)=>x-y);return v[v.length>>1]}
+ const bl=(f,sg)=>{const o=new cv.Mat();cv.GaussianBlur(f,o,new cv.Size(0,0),sg);return o},
+  f32=m=>{const f=new cv.Mat();m.convertTo(f,cv.CV_32F);return f},
+  hp=f=>{const b2=bl(f,2),o=new cv.Mat();cv.subtract(f,b2,o);b2.delete();return o},
+  bp=f=>{const b1=bl(f,1.5),b2=bl(f,6),o=new cv.Mat();cv.subtract(b1,b2,o);b1.delete();b2.delete();return o};
+ const fa=f32(ga),fb=f32(w),A=hp(fa),B=hp(fb),SA=bp(fa),SB=bp(fb),n=ga.cols,P=64,S=12,N=6,st=Math.max(1,Math.floor((n-P-2*S)/(N-1))),v=[],diffs=[];let tex=0;
+ const mt=(X,Y,x,y)=>{const t=Y.roi(new cv.Rect(x,y,P,P)),sr=X.roi(new cv.Rect(x-S,y-S,P+2*S,P+2*S)),r=new cv.Mat();cv.matchTemplate(sr,t,r,cv.TM_CCOEFF_NORMED);const q=cv.minMaxLoc(r).maxVal;t.delete();sr.delete();r.delete();return isFinite(q)?q:0};
+ for(let i=0;i<N;i++)for(let j=0;j<N;j++){const x=S+i*st,y=S+j*st;if(x+P+S>n||y+P+S>ga.rows)continue;
+  const t=B.roi(new cv.Rect(x,y,P,P)),m=new cv.Mat(),sd=new cv.Mat();cv.meanStdDev(t,m,sd);const sdv=sd.data64F[0];t.delete();m.delete();sd.delete();
+  if(sdv<=.8)continue;tex++;v.push(mt(A,B,x,y));const qs=mt(SA,SB,x,y);if(qs<CFG.diffPatch)diffs.push({x,y,w:P,h:P,q:+qs.toFixed(2)})}
+ [a,b,ga,gb,w,H,fa,fb,A,B,SA,SB].forEach(x=>x.delete());
+ if(v.length<6)return{fs:0,frac:0,diffs:[],n:v.length};v.sort((x,y)=>x-y);return{fs:v[v.length>>1],frac:diffs.length/tex,diffs,n:tex}}
 const url=c=>c.toDataURL('image/jpeg',.92);
 // ---------- workflows ----------
 async function run(S){const out={};
@@ -155,18 +165,20 @@ async function register(S,o){const fw=o.overview.full.width,fh=o.overview.full.h
 async function verify(S,o){const R=S.ref,res={};
  for(const k of ['material','label']){const q=o[k].q;
   if(q.sharp<CFG.minSharp||q.bright<CFG.minBright||q.bright>CFG.maxBright){res[k]={s:'Q'};continue}
-  const f=features(o[k].roi),c=compare(R[k].feat,f);const fs=c.H?fineScore(await loadC(R[k].img),o[k].roi,c.H):0;res[k]={s:!c.usable?'Q':(c.inl>=CFG.minInliers&&fs>=CFG.minFine)?'M':c.inl<CFG.reviewBelow?'X':'U',inl:c.inl,fs:+fs.toFixed(2)}}
- const s=Object.values(res).map(x=>x.s);let v,t,p;
+  const f=features(o[k].roi),c=compare(R[k].feat,f);const fr=c.H?fineScore(await loadC(R[k].img),o[k].roi,c.H):{fs:0,frac:0,diffs:[],n:0};const strong=c.inl>=CFG.minInliers&&fr.fs>=CFG.minFine;res[k]={s:!c.usable?'Q':strong&&fr.frac>CFG.maxDiffFrac?'D':strong?'M':c.inl<CFG.reviewBelow?'X':'U',inl:c.inl,fs:+fr.fs.toFixed(2),df:+fr.frac.toFixed(2),diffs:fr.diffs}}
+ const s=Object.values(res).map(x=>x.s);let v,t,p,extra='';
  if(s.every(x=>x=='M')){v='PASS';t='Identity verified';p='Continue standard return processing.'}
+ else if(s.includes('D')){v='REVIEW';t='Structural difference detected';p='The areas match in position, but part of the structure differs from the original. See the red areas. This is not proof of counterfeiting.';
+  for(const k of ['material','label'])if(res[k].s=='D'){const rc=await loadC(R[k].img),cx=rc.getContext('2d');cx.strokeStyle='#c0392b';cx.lineWidth=Math.max(4,rc.width/110);res[k].diffs.forEach(d=>cx.strokeRect(d.x,d.y,d.w,d.h));extra+='<p><b>'+k.toUpperCase()+':</b> '+Math.round(res[k].df*100)+'% of the textured area differs from the original (red).</p><img src="'+url(rc)+'" style="width:100%;border-radius:10px">'}}
  else if(s.includes('Q')){v='RECAPTURE';t='Retake capture';p='Image quality or positioning was insufficient. Repeat following the guide.'}
  else{v='REVIEW';t='Refer to review';p='Physical identity could not be confirmed. This is not proof of counterfeiting.'}
  await audit('verify-'+v,S.id,{res,algo:ALGO,cfg:{min:CFG.minInliers,rev:CFG.reviewBelow}});
- result(v,t,p,[R.material.img,o.material.roi.toDataURL('image/jpeg',.8),o.label.roi.toDataURL('image/jpeg',.8)],{id:S.id,res})}
-function result(v,t,p,imgs=[],lb=null){lastLab=lb;app.innerHTML=`<div class="res ${v}"><h1>${v=='DONE'?t:v+' — '+t}</h1><p>${p}</p></div>${imgs.map(i=>`<img class="t" src="${i}">`).join('')}${LAB&&lb?`<pre class="note">${JSON.stringify(lb.res)}</pre><button class="btn g" onclick="lab('same')">Truth: same</button><button class="btn g" onclick="lab('different')">Truth: different unit</button><button class="btn g" onclick="lab('spoof')">Truth: photo/screen</button>`:''}<br><button class="btn" onclick="home()">Next item</button>`}
+ result(v,t,p,[R.material.img,o.material.roi.toDataURL('image/jpeg',.8),o.label.roi.toDataURL('image/jpeg',.8)],{id:S.id,res},extra)}
+function result(v,t,p,imgs=[],lb=null,extra=''){lastLab=lb;app.innerHTML=`<div class="res ${v}"><h1>${v=='DONE'?t:v+' — '+t}</h1><p>${p}</p></div>${imgs.map(i=>`<img class="t" src="${i}">`).join('')}${LAB&&lb?`<pre class="note">${JSON.stringify(lb.res)}</pre><button class="btn g" onclick="lab('same')">Truth: same</button><button class="btn g" onclick="lab('different')">Truth: different unit</button><button class="btn g" onclick="lab('spoof')">Truth: photo/screen</button>`:''}${extra}<br><button class="btn" onclick="home()">Next item</button>`}
 // LAB MODE (double-tap the title): logs numbers + ground truth entered by the tester, for threshold calibration. Not for operators.
 let LAB=false,lastLab=null;
 function lab(l){audit('lab',lastLab.id,{label:l,res:lastLab.res});event.target.textContent='Logged: '+l}
-function exportLab(){tx('audit','readonly',s=>s.getAll()).then(a=>{const r=a.filter(x=>x.a=='lab').map(x=>[x.t,x.id,x.x.label,x.x.res.material?.inl,x.x.res.material?.fs,x.x.res.label?.inl,x.x.res.label?.fs].join(','));const u=document.createElement('a');u.href=URL.createObjectURL(new Blob(['time,item,truth,mat_inliers,mat_fine,label_inliers,label_fine\n'+r.join('\n')],{type:'text/csv'}));u.download='materialid_lab.csv';u.click()})}
+function exportLab(){tx('audit','readonly',s=>s.getAll()).then(a=>{const r=a.filter(x=>x.a=='lab').map(x=>[x.t,x.id,x.x.label,x.x.res.material?.inl,x.x.res.material?.fs,x.x.res.material?.df,x.x.res.label?.inl,x.x.res.label?.fs].join(','));const u=document.createElement('a');u.href=URL.createObjectURL(new Blob(['time,item,truth,mat_inliers,mat_fine,mat_diff_frac,label_inliers,label_fine\n'+r.join('\n')],{type:'text/csv'}));u.download='materialid_lab.csv';u.click()})}
 document.querySelector('header').ondblclick=()=>{LAB=!LAB;home()};
 dbp.then(home);
 </script></body></html>
