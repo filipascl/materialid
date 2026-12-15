@@ -35,7 +35,7 @@ img.t{width:32%;border-radius:8px}
 <script>
 const ALGO='orb-ransac-0.1';
 // UNVALIDATED starting thresholds. Calibrate with real same-item / different-item tests before any real use.
-const CFG={minSharp:60,minBright:50,maxBright:215,steadyFrames:5,maxMotion:12,roi:720,minInliers:25,reviewBelow:12,station:'STATION-01',operator:'OP-01'};
+const CFG={minSharp:60,minBright:50,maxBright:215,holdMs:3000,minFine:0.30,maxMotion:12,roi:720,minInliers:25,reviewBelow:12,station:'STATION-01',operator:'OP-01'};
 let cvReady=false;function cvLoaded(){cv['onRuntimeInitialized']=()=>{cvReady=true;const l=document.getElementById('load');if(l)l.textContent='Vision engine ready'}}
 // ---------- DB ----------
 let db;const dbp=new Promise((res,rej)=>{const r=indexedDB.open('materialid',1);r.onupgradeneeded=()=>{const d=r.result;d.createObjectStore('items',{keyPath:'itemId'});d.createObjectStore('audit',{autoIncrement:true})};r.onsuccess=()=>{db=r.result;res()};r.onerror=()=>rej(r.error)});
@@ -49,7 +49,7 @@ const beep=()=>{try{const c=new AudioContext(),o=c.createOscillator();o.frequenc
 function home(){stopCam();app.innerHTML=`<p id="load">${cvReady?'Vision engine ready':'Loading vision engine…'}</p>
 <button class="big" onclick="start('out')">OUTBOUND<small>Register Item</small></button>
 <button class="big alt" onclick="start('ret')">RETURNS<small>Verify Item</small></button>
-<p class="note">Specialist and admin interfaces: not built yet (Phase 3).</p>`}
+${LAB?`<button class="btn g" onclick="exportLab()">Export lab CSV</button><p class="note">LAB MODE (testers only)</p>`:''}<p class="note">Specialist and admin interfaces: not built yet (Phase 3).</p>`}
 function start(mode){app.innerHTML=`<h2>${mode=='out'?'Register Item':'Verify Item'}</h2><p>Enter Item ID (barcode scanning: Phase 2)</p>
 <input id="id" autocomplete="off" placeholder="Item ID"><div id="err" style="color:var(--rd);font-weight:600"></div>
 <button class="btn" id="go">Continue</button><button class="btn g" onclick="home()">Back</button>`;
@@ -72,19 +72,21 @@ function quality(v,cv_){ // returns metrics on centre ROI of live frame
  const sharp=sd.data64F[0]**2;const bright=cv.mean(g)[0];
  const small=new cv.Mat();cv.resize(g,small,new cv.Size(32,32));const arr=Uint8Array.from(small.data);
  src.delete();g.delete();lap.delete();m.delete();sd.delete();small.delete();return{sharp,bright,arr}}
-async function capture(label,hint,needSharp=true){return new Promise(async res=>{
+async function capture(label,hint,needSharp=true){
+ await new Promise(r=>{app.innerHTML=`<h2>${label}</h2><p>${hint}</p><p class="note"><b>Standard:</b> interior facing up · item flat · same orientation every time · fill the box with the surface, not the edge of the item. The photo is taken automatically after a 3-second hold.</p><button class="btn" id="st">Start camera</button><button class="btn g" onclick="home()">Cancel</button>`;$('#st').onclick=r});
+ return new Promise(async res=>{
  app.innerHTML=`<div id="cam"><video id="v" playsinline muted autoplay></video><div id="box"></div><div id="msg">Starting camera…</div></div>
  <button class="btn" onclick="window.forceCap=true">Capture now (test)</button><button class="btn g" onclick="home()">Cancel</button><p class="note">${hint}</p>`;
  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:3840},height:{ideal:2160}},audio:false})}catch(e){$('#msg').textContent='Camera unavailable: '+e.name;return}
- const v=$('#v');v.srcObject=stream;await v.play();loopOn=true;let prev=null,steady=0;
+ const v=$('#v');v.srcObject=stream;await v.play();loopOn=true;let prev=null,cd=0;
  const tick=()=>{if(!loopOn)return;const q=quality(v),msg=$('#msg'),box=$('#box');
   let motion=1e9;if(prev){let d=0;for(let i=0;i<1024;i++)d+=Math.abs(q.arr[i]-prev[i]);motion=d/1024}prev=q.arr;
   let t='',ok=false;
   if(q.bright<CFG.minBright)t='Too dark';else if(q.bright>CFG.maxBright)t='Too bright / glare';
   else if(motion>CFG.maxMotion){t='Hold still';steady=0}else if(needSharp&&q.sharp<CFG.minSharp){t='Move closer/further to focus';steady=0}
-  else{steady++;t='Hold still…';ok=true}
-  box.className=ok?'ok':'';msg.innerHTML=t+' · '+label+'<br><small style="font-weight:400;font-size:13px">sharp '+Math.round(q.sharp)+' · light '+Math.round(q.bright)+' · motion '+(motion>1e8?'-':motion.toFixed(1))+'</small>';
-  if((ok&&steady>=CFG.steadyFrames)||window.forceCap){window.forceCap=false;loopOn=false;beep();const w=v.videoWidth,h=v.videoHeight,s=Math.min(w,h)*.55,o=Math.min(CFG.roi,s);
+  else{ok=true;if(!cd)cd=Date.now();t='Hold still… '+Math.max(1,Math.ceil((CFG.holdMs-(Date.now()-cd))/1000))}
+  if(!ok)cd=0;box.className=ok?'ok':'';msg.innerHTML=t+' · '+label+'<br><small style="font-weight:400;font-size:13px">sharp '+Math.round(q.sharp)+' · light '+Math.round(q.bright)+' · motion '+(motion>1e8?'-':motion.toFixed(1))+'</small>';
+  if((ok&&Date.now()-cd>=CFG.holdMs)||window.forceCap){window.forceCap=false;loopOn=false;beep();const w=v.videoWidth,h=v.videoHeight,s=Math.min(w,h)*.55,o=Math.min(CFG.roi,s);
    const full=document.createElement('canvas');full.width=w;full.height=h;full.getContext('2d').drawImage(v,0,0);
    const roi=document.createElement('canvas');roi.width=roi.height=o;roi.getContext('2d').drawImage(v,(w-s)/2,(h-s)/2,s,s,0,0,o,o);
    stopCam();res({roi,full,q:{sharp:Math.round(q.sharp),bright:Math.round(q.bright)}});return}
@@ -95,16 +97,27 @@ function features(canvas){const src=cv.imread(canvas),g=new cv.Mat();cv.cvtColor
  const orb=new cv.ORB(1500),kp=new cv.KeyPointVector(),d=new cv.Mat();orb.detectAndCompute(g,new cv.Mat(),kp,d);
  const pts=[];for(let i=0;i<kp.size();i++){const p=kp.get(i).pt;pts.push(p.x,p.y)}
  const r={pts,desc:Array.from(d.data),rows:d.rows};src.delete();g.delete();kp.delete();d.delete();orb.delete();cl.delete();return r}
-function compare(A,B){ // A reference, B new. returns inliers/matches
+function compare(A,B){
  if(A.rows<20||B.rows<20)return{inl:0,good:0,usable:false};
  const mk=f=>{const m=new cv.Mat(f.rows,32,cv.CV_8U);m.data.set(f.desc);return m};
  const a=mk(A),b=mk(B),bf=new cv.BFMatcher(cv.NORM_HAMMING,false),mv=new cv.DMatchVectorVector();bf.knnMatch(b,a,mv,2);
  const sp=[],dp=[];for(let i=0;i<mv.size();i++){const m=mv.get(i);if(m.size()<2)continue;const m0=m.get(0),m1=m.get(1);
   if(m0.distance<.75*m1.distance){sp.push(B.pts[2*m0.queryIdx],B.pts[2*m0.queryIdx+1]);dp.push(A.pts[2*m0.trainIdx],A.pts[2*m0.trainIdx+1])}}
- const good=sp.length/2;let inl=0;
+ const good=sp.length/2;let inl=0,Hd=null;
  if(good>=8){const s=cv.matFromArray(good,1,cv.CV_32FC2,sp),d=cv.matFromArray(good,1,cv.CV_32FC2,dp),mask=new cv.Mat(),H=cv.findHomography(s,d,cv.RANSAC,4,mask);
-  if(!H.empty())for(let i=0;i<mask.rows;i++)if(mask.data[i])inl++;s.delete();d.delete();mask.delete();H.delete()}
- a.delete();b.delete();bf.delete();mv.delete();return{inl,good,usable:true}}
+  if(!H.empty()){Hd=Array.from(H.data64F);for(let i=0;i<mask.rows;i++)if(mask.data[i])inl++}s.delete();d.delete();mask.delete();H.delete()}
+ a.delete();b.delete();bf.delete();mv.delete();return{inl,good,usable:true,H:Hd}}
+const loadC=u=>new Promise(r=>{const i=new Image();i.onload=()=>{const c=document.createElement('canvas');c.width=i.width;c.height=i.height;c.getContext('2d').drawImage(i,0,0);r(c)};i.src=u});
+// Fine-texture score: align new->ref, high-pass (removes the printed/woven DESIGN, keeps fibre-scale detail), patch-wise normalised correlation. Returns median of 16 patches.
+function fineScore(refC,newC,Hd){const a=cv.imread(refC),b=cv.imread(newC),ga=new cv.Mat(),gb=new cv.Mat(),w=new cv.Mat(),H=cv.matFromArray(3,3,cv.CV_64F,Hd);
+ cv.cvtColor(a,ga,cv.COLOR_RGBA2GRAY);cv.cvtColor(b,gb,cv.COLOR_RGBA2GRAY);cv.warpPerspective(gb,w,H,new cv.Size(ga.cols,ga.rows));
+ const hp=m=>{const f=new cv.Mat(),bl=new cv.Mat(),o=new cv.Mat();m.convertTo(f,cv.CV_32F);cv.GaussianBlur(f,bl,new cv.Size(0,0),2);cv.subtract(f,bl,o);f.delete();bl.delete();return o};
+ const A=hp(ga),B=hp(w),n=ga.cols,st=(n-128)/3,v=[];
+ for(let i=0;i<4;i++)for(let j=0;j<4;j++){const x=16+Math.round(i*st),y=16+Math.round(j*st);if(x+112>n||y+112>ga.rows)continue;
+  const t=B.roi(new cv.Rect(x,y,96,96)),sr=A.roi(new cv.Rect(x-16,y-16,128,128)),m=new cv.Mat(),sd=new cv.Mat(),r=new cv.Mat();cv.meanStdDev(t,m,sd);
+  if(sd.data64F[0]>.8){cv.matchTemplate(sr,t,r,cv.TM_CCOEFF_NORMED);const q=cv.minMaxLoc(r).maxVal;if(isFinite(q))v.push(q)}
+  t.delete();sr.delete();m.delete();sd.delete();r.delete()}
+ [a,b,ga,gb,w,H,A,B].forEach(x=>x.delete());if(v.length<6)return 0;v.sort((x,y)=>x-y);return v[v.length>>1]}
 const url=c=>c.toDataURL('image/jpeg',.92);
 // ---------- workflows ----------
 async function run(S){const out={};
@@ -126,13 +139,18 @@ async function register(S,o){
 async function verify(S,o){const R=S.ref,res={};
  for(const k of ['material','label']){const q=o[k].q;
   if(q.sharp<CFG.minSharp||q.bright<CFG.minBright||q.bright>CFG.maxBright){res[k]={s:'Q'};continue}
-  const f=features(o[k].roi),c=compare(R[k].feat,f);res[k]={s:!c.usable?'Q':c.inl>=CFG.minInliers?'M':c.inl<CFG.reviewBelow?'X':'U',inl:c.inl}}
+  const f=features(o[k].roi),c=compare(R[k].feat,f);const fs=c.H?fineScore(await loadC(R[k].img),o[k].roi,c.H):0;res[k]={s:!c.usable?'Q':(c.inl>=CFG.minInliers&&fs>=CFG.minFine)?'M':c.inl<CFG.reviewBelow?'X':'U',inl:c.inl,fs:+fs.toFixed(2)}}
  const s=Object.values(res).map(x=>x.s);let v,t,p;
  if(s.every(x=>x=='M')){v='PASS';t='Identity verified';p='Continue standard return processing.'}
  else if(s.includes('Q')){v='RECAPTURE';t='Retake capture';p='Image quality or positioning was insufficient. Repeat following the guide.'}
  else{v='REVIEW';t='Refer to review';p='Physical identity could not be confirmed. This is not proof of counterfeiting.'}
  await audit('verify-'+v,S.id,{res,algo:ALGO,cfg:{min:CFG.minInliers,rev:CFG.reviewBelow}});
- result(v,t,p,[R.material.img,o.material.roi.toDataURL('image/jpeg',.8),o.label.roi.toDataURL('image/jpeg',.8)])}
-function result(v,t,p,imgs=[]){app.innerHTML=`<div class="res ${v}"><h1>${v=='DONE'?t:v+' — '+t}</h1><p>${p}</p></div>${imgs.map(i=>`<img class="t" src="${i}">`).join('')}<br><button class="btn" onclick="home()">Next item</button>`}
+ result(v,t,p,[R.material.img,o.material.roi.toDataURL('image/jpeg',.8),o.label.roi.toDataURL('image/jpeg',.8)],{id:S.id,res})}
+function result(v,t,p,imgs=[],lb=null){lastLab=lb;app.innerHTML=`<div class="res ${v}"><h1>${v=='DONE'?t:v+' — '+t}</h1><p>${p}</p></div>${imgs.map(i=>`<img class="t" src="${i}">`).join('')}${LAB&&lb?`<pre class="note">${JSON.stringify(lb.res)}</pre><button class="btn g" onclick="lab('same')">Truth: same</button><button class="btn g" onclick="lab('different')">Truth: different unit</button><button class="btn g" onclick="lab('spoof')">Truth: photo/screen</button>`:''}<br><button class="btn" onclick="home()">Next item</button>`}
+// LAB MODE (double-tap the title): logs numbers + ground truth entered by the tester, for threshold calibration. Not for operators.
+let LAB=false,lastLab=null;
+function lab(l){audit('lab',lastLab.id,{label:l,res:lastLab.res});event.target.textContent='Logged: '+l}
+function exportLab(){tx('audit','readonly',s=>s.getAll()).then(a=>{const r=a.filter(x=>x.a=='lab').map(x=>[x.t,x.id,x.x.label,x.x.res.material?.inl,x.x.res.material?.fs,x.x.res.label?.inl,x.x.res.label?.fs].join(','));const u=document.createElement('a');u.href=URL.createObjectURL(new Blob(['time,item,truth,mat_inliers,mat_fine,label_inliers,label_fine\n'+r.join('\n')],{type:'text/csv'}));u.download='materialid_lab.csv';u.click()})}
+document.querySelector('header').ondblclick=()=>{LAB=!LAB;home()};
 dbp.then(home);
 </script></body></html>
