@@ -20,7 +20,7 @@ input{width:100%;padding:16px;font-size:20px;border:2px solid var(--g);border-ra
 #cam{position:relative;background:#000;border-radius:14px;overflow:hidden}
 video{width:100%;display:block}
 #box{position:absolute;left:50%;top:50%;width:55%;aspect-ratio:1;transform:translate(-50%,-50%);border:4px solid #fff;border-radius:12px;transition:.15s}
-#box.ok{border-color:var(--ok);box-shadow:0 0 0 4000px rgba(46,158,91,.15)}
+#box.ok{border-color:var(--ok)}
 #msg{position:absolute;bottom:0;left:0;right:0;padding:14px;background:rgba(18,53,36,.88);color:#fff;font-size:20px;font-weight:600;text-align:center}
 .res{border-radius:16px;padding:28px;color:#fff;text-align:center;margin:14px 0}
 .res h1{margin:0;font-size:34px}.res p{font-size:18px}
@@ -75,7 +75,7 @@ function quality(v,cv_){ // returns metrics on centre ROI of live frame
 async function capture(label,hint,needSharp=true,ref=null,wide=false){
  await new Promise(r=>{app.innerHTML=`<h2>${label}</h2><p>${hint}</p>${ref?ovHtml(ref)+`<p><b>What this area looks like (original ${label.toLowerCase()} photo)</b></p><img src="${ref.img}" style="width:100%;border-radius:10px">`:''}<p class="note">${wide?'<b>Standard:</b> step back until the WHOLE item is visible. This photo is only for the record. Taken automatically after a 3-second hold (or use Switch lens for a wider lens).':'<b>Standard:</b> interior facing up · item flat · same orientation every time · fill the box with the surface, not the edge of the item. The photo is taken automatically after a 3-second hold.'}</p><button class="btn" id="st">Start camera</button><button class="btn g" onclick="home()">Cancel</button>`;$('#st').onclick=r});
  return new Promise(async res=>{
- app.innerHTML=`<div id="cam"><video id="v" playsinline muted autoplay></video><div id="box" style="${wide?'display:none':''}"></div><svg id="pl" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none" preserveAspectRatio="none"></svg><div id="arr" style="position:absolute;top:8px;left:0;right:0;text-align:center;font-size:64px;color:#fff;text-shadow:0 0 8px #000"></div>${ref?`<img src="${ref.img}" style="position:absolute;top:8px;right:8px;width:26%;border:2px solid #fff;border-radius:8px">`:''}<div id="msg">Starting camera…</div></div>
+ app.innerHTML=`<div id="cam"><video id="v" playsinline muted autoplay style="position:absolute;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none"></video><canvas id="pv" style="width:100%;display:block;background:#000"></canvas><div id="box" style="${wide?'display:none':''}"></div><svg id="pl" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none" preserveAspectRatio="none"></svg><div id="arr" style="position:absolute;top:8px;left:0;right:0;text-align:center;font-size:64px;color:#fff;text-shadow:0 0 8px #000"></div>${ref?`<img src="${ref.img}" style="position:absolute;top:8px;right:8px;width:26%;border:2px solid #fff;border-radius:8px">`:''}<div id="msg">Starting camera…</div></div>
  <button class="btn" onclick="window.forceCap=true">Capture now (test)</button><button class="btn g" onclick="window.nextLens=true">Switch lens</button><button class="btn g" onclick="home()">Cancel</button><p class="note">${hint}</p>`;
  window.lensIdx=0;const v=$('#v'),camInfo={};let opening=false,badSince=0;
  const openCam=async()=>{if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;
@@ -87,9 +87,11 @@ async function capture(label,hint,needSharp=true,ref=null,wide=false){
    try{const all=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind=='videoinput'),back=all.filter(d=>/back|rear|environment/i.test(d.label));camList=back.length?back:all.filter(d=>!/front|user/i.test(d.label))}catch(e){camList=[]}lensCount=camList.length}
   v.srcObject=stream;await v.play();const tr=stream.getVideoTracks()[0],cp=tr.getCapabilities?tr.getCapabilities():{};
   if(wide&&cp.zoom&&cp.zoom.min<1.0001){try{await tr.applyConstraints({advanced:[{zoom:cp.zoom.min}]})}catch(e){}}
+  const pv=$('#pv');if(pv&&v.videoWidth){pv.width=Math.min(720,v.videoWidth);pv.height=Math.round(pv.width*v.videoHeight/v.videoWidth)}
   camInfo.label=tr.label;camInfo.w=v.videoWidth;camInfo.h=v.videoHeight;camInfo.zoom=(tr.getSettings&&tr.getSettings().zoom)||null;badSince=0};
  try{await openCam()}catch(e){$('#msg').textContent='Camera unavailable: '+e.name;return}
  loopOn=true;
+ {const pv=$('#pv'),px=pv.getContext('2d'),draw=()=>{if(!pv.isConnected)return;if(v.videoWidth&&v.readyState>=2){if(pv.width!==Math.min(720,v.videoWidth)){pv.width=Math.min(720,v.videoWidth);pv.height=Math.round(pv.width*v.videoHeight/v.videoWidth)}px.drawImage(v,0,0,pv.width,pv.height)}requestAnimationFrame(draw)};requestAnimationFrame(draw)} // preview is drawn on a canvas: the raw <video> element rendered black on some phones
  let prev=null,cd=0,loc=null,kk=0,rf=null;if(ref){const c0=await loadC(ref.img),sm=document.createElement('canvas');sm.width=sm.height=384;sm.getContext('2d').drawImage(c0,0,0,384,384);rf={f:features(sm),n:384}}
  const tick=()=>{if(!loopOn)return;
   if(window.nextLens&&!opening){window.nextLens=false;opening=true;window.lensIdx=((window.lensIdx||0)+1)%(lensCount+1);openCam().catch(()=>{}).then(()=>{opening=false;prev=null;cd=0;loc=null});setTimeout(tick,200);return}
@@ -183,7 +185,9 @@ const url=c=>c.toDataURL('image/jpeg',.92);
 async function run(S){const out={};
  const hints={overview:'Step back: show the WHOLE item. This photo is only for the record.',material:'Place the material area (e.g. interior lower corner) in the box. Directional light from the side.',label:'Place the interior brand label in the box.'};
  for(const st of S.steps){const c=await capture(st.toUpperCase(),hints[st],st!=='overview',S.ref&&st!=='overview'?{img:S.ref[st].img,ov:S.ref.overview,quad:st=='material'?S.ref.placeMat:S.ref.placeLab}:null,st==='overview');if(!c)return;out[st]=c}
- if(S.mode=='out')return register(S,out);return verify(S,out)}
+ app.innerHTML='<h2>Analysing…</h2><p>Please wait a few seconds. Do not close the app.</p>';await new Promise(r=>setTimeout(r,80));
+ try{if(S.mode=='out')return await register(S,out);return await verify(S,out)}
+ catch(e){console.error(e);result('REVIEW','Processing error','Nothing was saved. Error: '+(e&&e.message||e)+'. Please send this text to the developer.')}}
 async function register(S,o){const fw=o.overview.full.width,fh=o.overview.full.height,ov=ds(o.overview.full,960),ovF=features(ov);
  const rec={itemId:S.id,sku:S.meta.sku,model:S.meta.model,algo:ALGO,station:CFG.station,operator:CFG.operator,ts:new Date().toISOString(),
   recipe:{orientation:'unspecified (Phase 2)',roi:'centre-of-frame',captureSizePx:CFG.roi,lighting:'manual side LED',camera:o.material.cam||'unknown',overviewCamera:o.overview.cam||'unknown'},
